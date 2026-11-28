@@ -99,6 +99,8 @@ helm -n typo3 rollback typo3 <revision>              # go back to an earlier rel
 cd infra && tofu destroy -var-file=macos.tfvars -parallelism=1   # remove everything
 ```
 
+To deploy a site from its own repository with GitLab CI, use the image `ghcr.io/ochorocho/typo3-kate-ci`: see [Deploy from GitLab CI](https://ochorocho.github.io/typo3-kate/guide/gitlab-ci).
+
 ## Layout
 
 ```

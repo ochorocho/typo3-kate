@@ -31,6 +31,7 @@ export default withMermaid(defineConfig({
           { text: 'TYPO3 on the cluster', link: '/guide/typo3' },
           { text: "Public domain & Let's Encrypt", link: '/guide/public-access' },
           { text: 'Day-to-day operations', link: '/guide/operations' },
+          { text: 'Deploy from GitLab CI', link: '/guide/gitlab-ci' },
           { text: 'Troubleshooting', link: '/guide/troubleshooting' },
         ],
       },

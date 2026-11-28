@@ -23,7 +23,8 @@
 # Settings: projects/<site>/kate.yaml (domain, acme.environment, namespace,
 #           nodeIPs, helm:), ./kate.yaml (git-ignored, cluster-wide)
 # Env:      KUBECONFIG (default infra/kubeconfig), REGISTRY (default: tofu
-#           output), RELEASE (typo3)
+#           output; when set, tofu is not needed), RELEASE (typo3),
+#           IMAGE_TAG (default: git commit or the time)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -153,6 +154,7 @@ trap cleanup EXIT
 connect() {
   export KUBECONFIG="${KUBECONFIG:-${ROOT}/infra/kubeconfig}"
   [ -f "${KUBECONFIG}" ] || fail "no kubeconfig at ${KUBECONFIG} (run tofu apply in infra/)"
+  [ -n "${REGISTRY:-}" ] || need tofu
   # tofu prints "No outputs found" to stdout (and exits 0) for a state without a cluster
   REGISTRY="${REGISTRY:-$(tofu -chdir="${ROOT}/infra" output -raw registry 2>/dev/null || true)}"
   [[ "${REGISTRY}" =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] \
@@ -360,7 +362,7 @@ cmd_deploy() {
   fi
 
   load_project "${project}"
-  need docker kubectl helm jq yq openssl tofu
+  need docker kubectl helm jq yq openssl
   imgproxy_check
   if [ "${asked}" = true ]; then
     gum style --border rounded --padding "0 1" >&2 \
@@ -410,7 +412,7 @@ cmd_deploy() {
   else
     local arch tag meta
     arch="$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')"
-    tag="$(git -C "${ROOT}" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)"
+    tag="${IMAGE_TAG:-$(git -C "${ROOT}" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
     step "Building ${image}:${tag} for linux/${arch}"
     # A BuildKit builder that may push to the plain-HTTP cluster registry.
     if ! docker buildx inspect "${BUILDER}" >/dev/null 2>&1; then
@@ -1199,7 +1201,7 @@ cmd_new() {
 
 # --- status: the sites and what runs of them -----------------------------------------
 cmd_status() {
-  need kubectl helm jq yq tofu
+  need kubectl helm jq yq
   connect
   local rows=() p state cert pods garage
   for p in $(list_projects); do
@@ -1302,7 +1304,7 @@ cmd_password() {
       *) [ -z "${project}" ] || fail "one site at a time"; project="${arg}" ;;
     esac
   done
-  need kubectl jq yq tofu
+  need kubectl jq yq
   local clip=""
   [ "${copy}" = false ] || clip="$(clipboard_cmd)"
   connect
@@ -1362,7 +1364,7 @@ cmd_garage() {
   done
   [ -z "${port}" ] || { [[ "${port}" =~ ^[0-9]+$ ]] && [ "${port}" -ge 1024 ] && [ "${port}" -le 65535 ]; } \
     || fail "--port must be a number from 1024 to 65535, not '${port}'"
-  need kubectl jq yq tofu
+  need kubectl jq yq
   local clip=""
   [ "${copy}" = false ] || clip="$(clipboard_cmd)"
   connect
@@ -1475,7 +1477,7 @@ cmd_reprocess() {
       *) [ -z "${project}" ] || fail "one site at a time"; project="${arg}" ;;
     esac
   done
-  need kubectl jq yq tofu
+  need kubectl jq yq
   connect
   if [ -z "${project}" ]; then
     local deployed
@@ -1526,7 +1528,7 @@ cmd_logs() {
   if [ -n "${component}" ]; then
     log_selector "${component}" >/dev/null || fail "unknown component ${component}: one of ${LOG_COMPONENTS}"
   fi
-  need kubectl jq yq tofu
+  need kubectl jq yq
   connect
   if [ -z "${project}" ]; then
     local deployed
@@ -1589,7 +1591,7 @@ cmd_remove() {
       *) [ -z "${project}" ] || fail "one site at a time"; project="${arg}" ;;
     esac
   done
-  need kubectl helm jq yq tofu
+  need kubectl helm jq yq
   connect
 
   if [ -z "${project}" ]; then

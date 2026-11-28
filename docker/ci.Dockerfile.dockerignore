@@ -1,0 +1,16 @@
+# typo3-kate CI image: ./kate and what it builds and deploys a site with
+**
+!kate
+!k8s/
+!docker/Dockerfile
+!docker/Dockerfile.dockerignore
+!docker/settings.php
+!docker/prepare-settings.php
+!docker/ci/kate-ci
+!config/system/
+config/system/settings.php
+!packages/
+packages/*/vendor/
+packages/*/node_modules/
+packages/.gitkeep
+**/.DS_Store

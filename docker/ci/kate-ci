@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# kate-ci <command> [<arguments>]: ./kate for a site repository in CI
+# (docker/ci.Dockerfile). Copies the checkout to /opt/kate/projects/<site>,
+# then runs: kate <command> <site> [<arguments>], e.g. kate-ci deploy.
+#
+# Env: KATE_SITE      site name (default: $CI_PROJECT_NAME)
+#      KATE_SITE_DIR  the site's checkout (default: $CI_PROJECT_DIR, else .)
+#      KATE_CONFIG    path to the cluster-wide kate.yaml (a GitLab File variable)
+#      KUBECONFIG, REGISTRY (<master-ip>:30500): read by ./kate itself
+#      IMAGE_TAG      default: $CI_COMMIT_SHORT_SHA
+set -euo pipefail
+
+KATE_ROOT="${KATE_ROOT:-/opt/kate}"
+fail() { echo "kate-ci: $*" >&2; exit 1; }
+
+[ $# -ge 1 ] || fail "usage: kate-ci <command> [<arguments>], e.g. kate-ci deploy"
+command="$1"
+shift
+
+site="${KATE_SITE:-${CI_PROJECT_NAME:-}}"
+[ -n "${site}" ] || fail "no site name: set KATE_SITE"
+source_dir="${KATE_SITE_DIR:-${CI_PROJECT_DIR:-${PWD}}}"
+[ -d "${source_dir}" ] || fail "KATE_SITE_DIR ${source_dir} does not exist"
+[ -f "${source_dir}/composer.json" ] || fail "no composer.json in ${source_dir}: the repository must hold the site (what projects/<site>/ holds in typo3-kate)"
+
+# A copy, not a symlink: buildx does not follow a symlinked build context
+target="${KATE_ROOT}/projects/${site}"
+rm -rf "${target}"
+mkdir -p "${target}"
+tar -C "${source_dir}" --exclude=./.git --exclude=./vendor --exclude=./public --exclude=./var -cf - . \
+  | tar -C "${target}" -xf -
+
+if [ -n "${KATE_CONFIG:-}" ]; then
+  [ -f "${KATE_CONFIG}" ] || fail "KATE_CONFIG ${KATE_CONFIG} is not a file"
+  install -m 600 "${KATE_CONFIG}" "${KATE_ROOT}/kate.yaml"
+fi
+
+export IMAGE_TAG="${IMAGE_TAG:-${CI_COMMIT_SHORT_SHA:-}}"
+[ -n "${IMAGE_TAG}" ] || unset IMAGE_TAG
+exec "${KATE_ROOT}/kate" "${command}" "${site}" "$@"
