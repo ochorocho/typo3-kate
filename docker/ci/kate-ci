@@ -27,7 +27,7 @@ source_dir="${KATE_SITE_DIR:-${CI_PROJECT_DIR:-${PWD}}}"
 target="${KATE_ROOT}/projects/${site}"
 rm -rf "${target}"
 mkdir -p "${target}"
-tar -C "${source_dir}" --exclude=./.git --exclude=./vendor --exclude=./public --exclude=./var -cf - . \
+tar -C "${source_dir}" --exclude=./.git --exclude=./vendor --exclude=./node_modules --exclude=./public --exclude=./var -cf - . \
   | tar -C "${target}" -xf -
 
 if [ -n "${KATE_CONFIG:-}" ]; then

@@ -26,3 +26,5 @@ projects/*/vendor/
 projects/*/public/
 projects/*/var/
 projects/*/config/system/settings.php
+# typo3-kate: a site's frontend dependencies are installed in the image build
+projects/*/node_modules/

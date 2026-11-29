@@ -11,9 +11,12 @@ kate.yaml                     domain, acme.environment, namespace, helm: (no sec
 composer.json, composer.lock  path repositories ../../packages/* (shared) and packages/* (its own) both work
 config/sites/
 packages/                     the site's own extensions, if any
+package.json                  optional: frontend build, see below
 ```
 
-`kate-ci` copies the checkout to `/opt/kate/projects/<site>` (without `.git`, `vendor/`, `public/` and `var/`) and runs `kate <command> <site>`. The site name comes from `KATE_SITE`, or else from the GitLab project name. It must be lowercase letters, digits and dashes.
+With a `package.json`, the image build runs `npm ci` (or `npm install` without a `package-lock.json`) and the `build:production` script, else `build`, after `composer install`. Vite with [vite-plugin-typo3](https://github.com/s2b/vite-plugin-typo3) finds the extensions through `vendor/composer/installed.json`. The output in `public/` (e.g. `public/_assets/vite/`) goes into the image, `node_modules/` doesn't.
+
+`kate-ci` copies the checkout to `/opt/kate/projects/<site>` (without `.git`, `vendor/`, `node_modules/`, `public/` and `var/`) and runs `kate <command> <site>`. The site name comes from `KATE_SITE`, or else from the GitLab project name. It must be lowercase letters, digits and dashes.
 
 ## CI/CD variables
 

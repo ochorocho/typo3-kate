@@ -18,6 +18,7 @@
 ARG BASE_IMAGE=ghcr.io/ochorocho/typo3-kate-base
 ARG PHP_VERSION=8.5
 ARG BASE_VARIANT=
+ARG NODE_VERSION=24
 
 ############################
 # Stage 1: runtime base     #
@@ -64,7 +65,26 @@ RUN composer dump-autoload --no-dev --optimize --classmap-authoritative \
 WORKDIR /app
 
 ############################
-# Stage 3: production       #
+# Stage 3: frontend assets  #
+############################
+# typo3-kate: a site with a package.json gets its frontend built here, from
+# the installed /app (vite-plugin-typo3 finds the extensions through
+# vendor/composer/installed.json). Script: build:production, else build.
+# node_modules never leaves this stage; without a package.json /app passes as is.
+FROM node:${NODE_VERSION}-slim AS assets
+COPY --from=build /app /app
+WORKDIR /app
+RUN if [ -f package.json ]; then \
+        script="$(node -p "const s = require('./package.json').scripts || {}; s['build:production'] ? 'build:production' : (s.build ? 'build' : '')")" \
+        && test -n "${script}" \
+            || { echo "package.json has neither a build:production nor a build script" >&2; exit 1; } \
+        && if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi \
+        && npm run "${script}" \
+        && rm -rf node_modules; \
+    fi
+
+############################
+# Stage 4: production       #
 ############################
 FROM base AS production
 
@@ -80,7 +100,7 @@ RUN useradd --uid "${APP_UID}" --create-home --shell /usr/sbin/nologin app \
     && mkdir -p /data/caddy /config/caddy \
     && chown -R app:app /data /config
 
-COPY --from=build --chown=root:root /app /app
+COPY --from=assets --chown=root:root /app /app
 # Only these paths are written at runtime (mounted as emptyDir/volumes in K8s)
 RUN chown -R app:app /app/var /app/public/typo3temp /app/public/fileadmin
 
