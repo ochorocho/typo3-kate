@@ -47,13 +47,24 @@ deploy:
     DOCKER_TLS_VERIFY: "1"
   # one deploy of this site at a time
   resource_group: kate-$CI_PROJECT_NAME
+  # buildx can't create a builder from the DOCKER_* TLS variables
+  # ("could not create a builder instance with TLS data loaded from
+  # environment"): move the connection into a context and drop them
+  before_script:
+    - >
+      docker context create dind
+      --docker "host=${DOCKER_HOST},ca=${DOCKER_CERT_PATH}/ca.pem,cert=${DOCKER_CERT_PATH}/cert.pem,key=${DOCKER_CERT_PATH}/key.pem"
+    - docker context use dind
+    - unset DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
   script:
     - kate-ci deploy
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 ```
 
-On an executor that already has a Docker daemon (for example a socket mounted into the job), drop `services:` and the `DOCKER_*` variables, or set `DOCKER_HOST` to that daemon.
+`./kate deploy` creates its builder with `docker buildx create`, which refuses TLS settings given as `DOCKER_*` variables. Hence the context in `before_script:`; a job with a `before_script:` of its own needs these lines too.
+
+On an executor that already has a Docker daemon (for example a socket mounted into the job), drop `services:`, the `DOCKER_*` variables and the `before_script:`, or set `DOCKER_HOST` to that daemon (a plain `tcp://` or `unix://` address without TLS works without a context).
 
 `./kate deploy` creates a BuildKit builder (`docker-container` driver) that may push to the plain-HTTP registry. It builds for the architecture of the cluster nodes. If the runner has a different architecture, register QEMU before the deploy:
 
