@@ -24,6 +24,13 @@ ARG BASE_VARIANT=
 ############################
 FROM ${BASE_IMAGE}:${PHP_VERSION}${BASE_VARIANT} AS base
 
+# typo3-kate: the site, projects/<PROJECT>/ by default. ./kate deploy passes
+# --build-context site=<dir> instead, which replaces this stage, so a site
+# can live outside projects/ (./kate deploy --site-dir).
+FROM scratch AS site
+ARG PROJECT
+COPY projects/${PROJECT}/ /
+
 ############################
 # Stage 2: build            #
 ############################
@@ -38,7 +45,7 @@ ENV COMPOSER_ALLOW_SUPERUSER=1
 ARG PROJECT
 WORKDIR /src
 COPY packages/ packages/
-COPY projects/${PROJECT}/ projects/${PROJECT}/
+COPY --from=site / projects/${PROJECT}/
 WORKDIR /src/projects/${PROJECT}
 RUN test -n "${PROJECT}" && test -f composer.json \
         || { echo "Build with --build-arg PROJECT=<name of a folder in projects/>" >&2; exit 1; } \

@@ -1,5 +1,5 @@
 # DNS-01 providers for the Let's Encrypt ClusterIssuers (acme.yaml.tftpl).
-# ../kate.yaml defines them by name under acme.providers; a site picks one with
+# ../kate-global.yaml defines them by name under acme.providers; a site picks one with
 # acme.provider in projects/<name>/kate.yaml, and ./kate labels its Certificate
 # typo3-kate/dns-provider=<name>. Each provider becomes a solver that matches
 # that label, and the default provider also the solver without a label, so

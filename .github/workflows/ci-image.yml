@@ -60,12 +60,12 @@ jobs:
           'kubectl version --client && helm version && yq --version && gum --version && docker buildx version && jq --version && git --version'
       - name: kate values
         run: docker run --rm typo3-kate-ci:test kate values https://ci.example.com | yq -e '.httpRoute.parentRefs | length == 1'
-      - name: kate-ci deploy gets as far as the cluster
+      - name: kate deploy --site-dir gets as far as the cluster
         # A site repository is what projects/<name>/ holds. Without a
         # kubeconfig, deploy has to stop at connect: the site loaded fine.
         run: |
-          output="$(docker run --rm -v "$PWD/projects/kate:/site:ro" -e KATE_SITE=demo -e KATE_SITE_DIR=/site \
-            typo3-kate-ci:test kate-ci deploy 2>&1 || true)"
+          output="$(docker run --rm -v "$PWD/projects/kate:/site:ro" -w /site typo3-kate-ci:test \
+            kate deploy demo --site-dir 2>&1 || true)"
           echo "${output}"
           grep -q "no kubeconfig" <<<"${output}"
       - uses: docker/login-action@v3

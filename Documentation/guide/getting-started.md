@@ -22,25 +22,25 @@ Follow the page for your machine once:
 
 Settings live in two places:
 
-- **`kate.yaml` in the repository root**: what is yours and cluster-wide (the Hetzner DNS token, the Let's Encrypt contact, extra SSH keys, Helm values for every site). Git ignores it.
+- **`kate-global.yaml` in the repository root**: what is yours and cluster-wide (the Hetzner DNS token, the Let's Encrypt contact, extra SSH keys, Helm values for every site). Git ignores it.
 - **`projects/<name>/kate.yaml`**: one per site, no secrets: its domain, the Let's Encrypt environment, the namespace and its own Helm values. See [TYPO3 on the cluster](./typo3#sites-in-projects).
 
 ```sh
-cp kate.example.yaml kate.yaml && chmod 600 kate.yaml
+cp kate-global.example.yaml kate-global.yaml && chmod 600 kate-global.yaml
 ```
 
-| Section of `kate.yaml` | Read by | |
+| Section of `kate-global.yaml` | Read by | |
 |---|---|---|
 | `acme` (`email`, `providers`, `defaultProvider`) | OpenTofu (`infra/`) | Let's Encrypt issuers and the DNS providers (Hetzner, Cloudflare, Route 53, DigitalOcean, RFC2136) for every site's certificate; win over the `*.tfvars` and `TF_VAR_*` |
 | `acme.wildcard` (`domain`, `environment`) | `./kate deploy`, `./kate dns` | one certificate for `*.<domain>`, shared by the sites below it |
 | `ssh.authorizedKeys` | OpenTofu (`infra/`) | more public keys for `ssh ubuntu@<node>` |
 | `helm` | `./kate deploy` | any value of `k8s/charts/typo3`, for every site, applied after `k8s/values/cluster.yaml` |
 
-Every setting of both files, with defaults and full examples: [Settings (kate.yaml)](../reference/settings).
+Every setting of both files, with defaults and full examples: [Settings](../reference/settings).
 
-Each site sets its domain and Let's Encrypt environment in its own `projects/<name>/kate.yaml`; the root `kate.yaml` has no such settings.
+Each site sets its domain and Let's Encrypt environment in its own `projects/<name>/kate.yaml`; `kate-global.yaml` has no such settings.
 
-Without `kate.yaml` everything runs on IP addresses with the cluster CA. The `*.tfvars` keep describing the host (CPU, RAM, network), `k8s/values/cluster.yaml` the defaults for this cluster.
+Without `kate-global.yaml` everything runs on IP addresses with the cluster CA. The `*.tfvars` keep describing the host (CPU, RAM, network), `k8s/values/cluster.yaml` the defaults for this cluster.
 
 ## 2. Create the cluster
 

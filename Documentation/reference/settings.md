@@ -1,18 +1,33 @@
-# Settings: kate.yaml
+# Settings: kate-global.yaml and kate.yaml
 
-Two kinds of `kate.yaml` hold your settings:
+Two files hold your settings:
 
 | File | Holds | In git |
 |---|---|---|
-| `kate.yaml` in the repository root | the cluster: Hetzner DNS token, Let's Encrypt contact and wildcard, SSH keys, Helm values for every site | no (git-ignored), template `kate.example.yaml` |
+| `kate-global.yaml` in the repository root | the cluster: Hetzner DNS token, Let's Encrypt contact and wildcard, SSH keys, Helm values for every site | no (git-ignored), template `kate-global.example.yaml`. Before, it was called `kate.yaml`: `./kate` and `tofu` stop until you rename it |
 | `projects/<name>/kate.yaml` | one site: domain, Let's Encrypt environment, namespace, node IPs, backend admin, its Helm values | only for `projects/kate` and `projects/_example`; your own sites stay local |
 
-Every setting is optional. Without the root `kate.yaml` the cluster runs on IP addresses with its own CA; without a site's `kate.yaml` the site gets the defaults below (and, having no domain, answers on the node IPs).
+Every setting is optional. Without `kate-global.yaml` the cluster runs on IP addresses with its own CA; without a site's `kate.yaml` the site gets the defaults below (and, having no domain, answers on the node IPs).
 
-## Root `kate.yaml`
+### Where the files are
+
+| File | Default path | Another path |
+|---|---|---|
+| `kate-global.yaml` | the repository root, next to `./kate` | `KATE_CONFIG=<path> ./kate …`. This applies to `./kate` only. OpenTofu in `infra/` always reads `../kate-global.yaml` |
+| a site's `kate.yaml` | `projects/<name>/kate.yaml` | always `kate.yaml` in the site's folder. To use another folder: `./kate deploy --site-dir` (the current directory) or `./kate deploy --site-dir=<path>`. The site is then named after the folder, unless you pass a name: `./kate deploy <name> --site-dir=<path>` |
 
 ```sh
-cp kate.example.yaml kate.yaml && chmod 600 kate.yaml   # it holds the DNS token
+KATE_CONFIG=~/secrets/kate-global.yaml ./kate deploy shop     # cluster settings from elsewhere
+cd ~/sites/shop && ~/typo3-kate/kate deploy --site-dir         # the site in ~/sites/shop (its kate.yaml there)
+./kate deploy shop --site-dir=../sites/shop-staging            # the folder shop-staging, deployed as the site shop
+```
+
+Only `deploy` takes `--site-dir`. The other site commands (`password`, `logs`, `reprocess`, `remove`, `garage`) find a site in `projects/<name>/` only.
+
+## `kate-global.yaml`
+
+```sh
+cp kate-global.example.yaml kate-global.yaml && chmod 600 kate-global.yaml   # it holds the DNS token
 ```
 
 | Setting | Default | Read by | |
@@ -63,7 +78,7 @@ helm:                               # every site
 |---|---|---|
 | `domain` | none | public hostname. The site gets its own Gateway and certificate, or uses the wildcard one if the domain is one level below `acme.wildcard.domain`. Without a domain the site answers on the node IPs |
 | `acme.environment` | `staging` | `staging` or `production` for the site's own certificate. Ignored for a site under the wildcard |
-| `acme.provider` | `acme.defaultProvider` | the DNS provider (a name from `acme.providers` in the root `kate.yaml`) that proves the site's domain. Ignored for a site under the wildcard, which uses `acme.wildcard.provider` |
+| `acme.provider` | `acme.defaultProvider` | the DNS provider (a name from `acme.providers` in `kate-global.yaml`) that proves the site's domain. Ignored for a site under the wildcard, which uses `acme.wildcard.provider` |
 | `namespace` | the folder name | Kubernetes namespace. `projects/kate` keeps `typo3` from before `projects/` existed |
 | `nodeIPs` | `false` | also answer on `https://<node-ip>/` with the cluster CA. One site only; always `true` without a domain |
 | `imgproxy.enabled` | `false` | process images with [imgproxy](../guide/typo3#images-imagemagick-or-imgproxy) instead of ImageMagick. Needs a `domain` and `ochorocho/kate-imgproxy` in the site's `composer.json` |
@@ -167,16 +182,16 @@ Other providers (deSEC, INWX, OVH, Gandi, …) exist as cert-manager webhooks li
 `./kate deploy` passes these to `helm upgrade --install`, the last one wins:
 
 1. `k8s/values/cluster.yaml`: the defaults for this cluster
-2. `helm:` in the root `kate.yaml`: every site
+2. `helm:` in `kate-global.yaml`: every site
 3. what `./kate values` derives from the site's domain: media and Mercure URLs, where the HTTPRoute attaches, its hostnames
 4. `helm:` in `projects/<name>/kate.yaml`: this site
 
 Lists are replaced, not merged: to change one option of the messenger command, give the whole command. Any value of `k8s/charts/typo3/values.yaml` can be set.
 
-## Not in kate.yaml
+## Not in these files
 
 - the host and VM sizes: `infra/*.tfvars` (see [Variables](./variables))
 - what the PHP runtime contains: `docker/base.Dockerfile`, published as `ghcr.io/ochorocho/typo3-kate-base:<version>`
 - passwords and keys of a site: generated by `./kate deploy` into the site's Secrets (`./kate password <name>` shows the backend login)
 - saved certificate copies: `~/.local/state/typo3-kate/certificates/` (`./kate certificates`)
-- environment variables of `./kate`: `KUBECONFIG`, `REGISTRY` (then tofu isn't needed), `RELEASE`, `IMAGE_TAG`, and for CI `KATE_SITE`, `KATE_SITE_DIR`, `KATE_CONFIG` (see [Deploy from GitLab CI](../guide/gitlab-ci))
+- environment variables of `./kate`: `KATE_CONFIG` (`kate-global.yaml` somewhere else), `KUBECONFIG`, `REGISTRY` (then tofu isn't needed), `RELEASE`, `IMAGE_TAG` (default: the site's git commit). A site outside `projects/`: `./kate deploy --site-dir` (the current directory) or `--site-dir=<path>` (see [Deploy from GitLab CI](../guide/gitlab-ci))

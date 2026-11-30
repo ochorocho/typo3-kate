@@ -5,7 +5,7 @@
 # Builds site images with the job's Docker daemon (docker:dind or the host's).
 #
 # Build:   docker buildx build -f docker/ci.Dockerfile -t typo3-kate-ci .
-# Use:     kate-ci deploy   (docker/ci/kate-ci)
+# Use:     kate deploy --site-dir .   (in the site repository's checkout)
 #
 # Tool versions: bump the version and both checksums together, from
 #   kubectl  https://dl.k8s.io/release/v<version>/bin/linux/<arch>/kubectl.sha256
@@ -29,7 +29,7 @@ ARG GUM_VERSION=2.0.2
 ARG GUM_SHA256_AMD64=d842e06d93dbed90af48cb8dd10698db6f22e331fc40346bb37bbc753109edc2
 ARG GUM_SHA256_ARM64=8ebf8b54ec1e8c81f2bb58b59ff9b70998186a4d11375f0cf357b80e0ccfa1d5
 
-# coreutils: ./kate uses GNU date -d; tar: kate-ci's --exclude
+# coreutils: ./kate uses GNU date -d; tar: the --exclude of ./kate's site copy
 RUN apk add --no-cache bash coreutils curl git jq openssh-client openssl tar
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
@@ -61,9 +61,8 @@ COPY k8s/ k8s/
 COPY docker/ docker/
 COPY config/system/ config/system/
 COPY packages/ packages/
-COPY docker/ci/kate-ci /usr/local/bin/kate-ci
-RUN mkdir -p projects && chmod 755 /usr/local/bin/kate-ci kate
+# kate is a command everywhere, also in login shells (Alpine's /etc/profile resets PATH)
+RUN mkdir -p projects && chmod 755 kate && ln -s /opt/kate/kate /usr/local/bin/kate
 
-ENV PATH=/opt/kate:${PATH}
 ENTRYPOINT []
-CMD ["kate-ci"]
+CMD ["kate", "help"]

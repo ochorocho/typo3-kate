@@ -57,8 +57,8 @@ docker/                        production image, built per site (--build-arg PRO
                                on base.Dockerfile, the runtime published as ghcr.io/ochorocho/typo3-kate-base:<php>
                                (ImageMagick 7) and :<php>-imgproxy (no image tools);
                                prepare-settings.php runs at build time
-                               ci.Dockerfile: the CI image ghcr.io/ochorocho/typo3-kate-ci (./kate and its tools),
-                               ci/kate-ci: runs ./kate for a site repository (Deploy from GitLab CI)
+                               ci.Dockerfile: the CI image ghcr.io/ochorocho/typo3-kate-ci (./kate and its tools,
+                               for ./kate deploy --site-dir, see Deploy from GitLab CI)
 kate                           the one script (needs gum): deploy, new, status, remove;
                                values and manifests (a site's Helm values, Gateway,
                                Certificate and /media/ route) for CI. Asks for what is
@@ -68,7 +68,7 @@ k8s/                           everything that runs on the cluster
 ├── values/cluster.yaml        values for this cluster
 ├── platform/                  MariaDB, Valkey, Garage (S3), RWX volumes, per site namespace
 └── bootstrap.sql              first pages for an empty database
-kate.example.yaml              template for kate.yaml (git-ignored): ACME token, SSH keys, helm: for every site
+kate-global.example.yaml       template for kate-global.yaml (git-ignored): ACME token, SSH keys, helm: for every site
 LICENSE-typo3-k8s-starter      MIT license of the upstream project
 .github/workflows/ci.yml       lint (PHP, shell, Helm, kubeconform), OpenTofu, base images + site image + smoke test
 .github/workflows/base-image.yml  publishes the base image for PHP 8.5 and 8.4 (amd64, arm64): on change and weekly

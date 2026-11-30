@@ -15,7 +15,7 @@ The VMs aren't reachable from the internet on their own, so Let's Encrypt can't 
 |---|---|---|
 | cert-manager v1.21.3 | `infra/` | requests and renews certificates (about 30 days before they expire) |
 | `cert-manager-webhook-hetzner` | `infra/` | Hetzner's official DNS-01 solver (Hetzner Cloud API) |
-| ClusterIssuers `letsencrypt-staging`, `letsencrypt` | `infra/`, while `acme:` is in `kate.yaml` | the two Let's Encrypt environments, shared by all sites |
+| ClusterIssuers `letsencrypt-staging`, `letsencrypt` | `infra/`, while `acme:` is in `kate-global.yaml` | the two Let's Encrypt environments, shared by all sites |
 | Certificate `site` → Secret `site-tls` | `./kate deploy`, in the site's namespace | the certificate for the site's domain |
 | Gateway `site` | `./kate deploy`, in the site's namespace | one HTTPS listener (port 8443) for the domain, with `site-tls` |
 | HTTPRoutes `typo3`, `media` | the chart / `./kate deploy` | attach to the site's Gateway, only for its hostname (the node-IP site's routes: any hostname, also on `public-gateway`) |
@@ -28,7 +28,7 @@ Traefik serves every Gateway on port 443 and picks the certificate by the name t
 
 **2. API token:** Hetzner Console → your project → Security → API tokens → **Read & Write**. Tokens from the old DNS Console don't work with the new API.
 
-**3. Cluster settings** in `kate.yaml` in the repository root, your own file that git ignores ([your settings](./getting-started#your-settings)):
+**3. Cluster settings** in `kate-global.yaml` in the repository root, your own file that git ignores ([your settings](./getting-started#your-settings)):
 
 ```yaml
 acme:
@@ -80,7 +80,7 @@ Before sites had their own Gateways, `infra/` served the domain with an `https-d
 2. `./kate deploy kate`: creates the Gateway `site` and its certificate in `typo3`. The old listener keeps serving the domain meanwhile.
 3. `tofu apply` in `infra/`: removes the `https-domain` listener and the Certificate in `gateway-system`
 4. optional: `kubectl -n gateway-system delete secret site-tls` (the old certificate)
-5. remove `domain` and `acme.environment` from the root `kate.yaml`: nothing reads them any more
+5. remove `domain` and `acme.environment` from `kate-global.yaml`: nothing reads them any more
 
 ## Other DNS providers
 
@@ -98,7 +98,7 @@ Only when there is no copy to restore does `./kate deploy` order a new productio
 
 ## One certificate for all subdomains (wildcard)
 
-With several sites under one domain (`kate.ochorocho.dev`, `benni.ochorocho.dev`, …) one wildcard certificate can serve them all. Set it in the root `kate.yaml`:
+With several sites under one domain (`kate.ochorocho.dev`, `benni.ochorocho.dev`, …) one wildcard certificate can serve them all. Set it in `kate-global.yaml`:
 
 ```yaml
 acme:
@@ -117,13 +117,13 @@ What it saves: one certificate per rebuild instead of one per site, so the limit
 
 ## The token on later runs
 
-While the root `kate.yaml` has an `acme:` section, **every** `tofu apply` needs the providers' credentials in `acme.providers`. Without them, OpenTofu stops with an error instead of removing the issuers, which would stop every site's certificate from renewing. Lost a Hetzner token? The cluster keeps a copy:
+While `kate-global.yaml` has an `acme:` section, **every** `tofu apply` needs the providers' credentials in `acme.providers`. Without them, OpenTofu stops with an error instead of removing the issuers, which would stop every site's certificate from renewing. Lost a Hetzner token? The cluster keeps a copy:
 
 ```sh
 ssh ubuntu@192.168.105.200 "sudo k3s kubectl -n cert-manager get secret dns-hetzner -o jsonpath='{.data.token}' | base64 -d"
 ```
 
-`acme.hetznerDnsToken` (and `TF_VAR_hetzner_dns_token`) from earlier versions is gone: `tofu` stops while it is in `kate.yaml` and shows how to move the token to `acme.providers.hetzner`.
+`acme.hetznerDnsToken` (and `TF_VAR_hetzner_dns_token`) from earlier versions is gone: `tofu` stops while it is in `kate-global.yaml` and shows how to move the token to `acme.providers.hetzner`.
 
 ## Check it
 
@@ -165,4 +165,4 @@ On the **Odroid** with `network_mode = "bridge"`, the VMs have their own LAN add
 
 For one site: remove `domain` from its `projects/<name>/kate.yaml` and deploy it. It then answers on the node IPs, which only one site can. Delete its old Gateway and Certificate by hand: `kubectl -n <namespace> delete gateway,certificate site`.
 
-For the whole cluster: remove the `acme:` section from the root `kate.yaml` and apply in `infra/`. The issuers and the token Secret are removed, and no site's certificate renews any more. IP access with the cluster CA stays.
+For the whole cluster: remove the `acme:` section from `kate-global.yaml` and apply in `infra/`. The issuers and the token Secret are removed, and no site's certificate renews any more. IP access with the cluster CA stays.

@@ -162,11 +162,11 @@ kubectl -n cert-manager logs deploy/cert-manager-webhook-hetzner --tail=30
 | `too many failed authorizations` | Let's Encrypt rate limit: wait an hour, test with `acme.environment: staging` in the site's `kate.yaml` |
 | `429 … rateLimited: too many certificates (5) already issued for this exact set of identifiers` | Let's Encrypt issues at most 5 certificates per week for the same domain, and rebuilt clusters each ask for a new one. Wait until the `retry after` time, or meanwhile use `acme.environment: staging`, or copy a still valid certificate (secret `site-tls` with its cert-manager annotations) from another namespace, e.g. `gateway-system`. From now on `./kate` keeps a copy of every issued certificate and restores it after rebuilds, see [Certificates across rebuilds](./public-access#certificates-across-rebuilds) |
 | browser warns although the certificate is `Ready` | still the staging certificate: set `acme.environment: production` in `projects/<name>/kate.yaml` and deploy again |
-| `clusterissuer.cert-manager.io "letsencrypt" not found` | no `acme:` section in the root `kate.yaml` yet: add it and run `tofu apply` in `infra/` |
+| `clusterissuer.cert-manager.io "letsencrypt" not found` | no `acme:` section in `kate-global.yaml` yet: add it and run `tofu apply` in `infra/` |
 
 `./kate deploy` waits up to 10 minutes for the certificate, but stops as soon as an issuance attempt has failed: cert-manager then waits an hour or more before it tries again. It prints the events and challenges, names a rate limit with its retry time, and shows how to start over once the cause is fixed: `kubectl -n <namespace> delete certificate site` and `./kate deploy <site>`.
 
-## `tofu apply`: "Let's Encrypt is on (acme: in kate.yaml), so a DNS provider is needed"
+## `tofu apply`: "Let's Encrypt is on (acme: in kate-global.yaml), so a DNS provider is needed"
 
 On purpose: without credentials the run would empty the DNS Secrets, and no site's certificate would renew. Define the providers under `acme.providers` (see [DNS providers](../reference/settings#dns-providers)). A lost Hetzner token can be read from the cluster (`dns-hetzner`, or `hetzner` on a cluster from before `acme.providers`):
 
@@ -174,7 +174,7 @@ On purpose: without credentials the run would empty the DNS Secrets, and no site
 ssh ubuntu@192.168.105.200 "sudo k3s kubectl -n cert-manager get secret dns-hetzner -o jsonpath='{.data.token}' | base64 -d"
 ```
 
-## `tofu apply`: "acme.hetznerDnsToken in kate.yaml is gone"
+## `tofu apply`: "acme.hetznerDnsToken in kate-global.yaml is gone"
 
 The shorthand from earlier versions was removed. Move the token, unchanged, to a provider:
 

@@ -60,7 +60,7 @@ Shared by all sites, in the repository root: `packages/` (`k8s-health`, `k8s-sta
 | `admin.email` | `admin@typo3-kate.local` | that user's email address |
 | `helm` | `{}` | Helm values of this site, applied last |
 
-Full examples of both files: [Settings (kate.yaml)](../reference/settings).
+Full examples of both files: [Settings](../reference/settings).
 
 `projects/kate` is the site from before `projects/` existed: namespace `typo3` (so its database and files stay), `nodeIPs: true`, domain `kate.ochorocho.dev`.
 
@@ -96,6 +96,7 @@ Requirements: a cluster from `infra/` (`tofu apply`), plus [`gum`](https://githu
 ./kate deploy               # asks which site (kate itself only by name), whether to build, then a summary to confirm
 ./kate deploy kate          # one site, no questions
 ./kate deploy --all         # every site in projects/ except kate, one after the other
+./kate deploy --site-dir    # the site in the current directory instead of projects/, named after it (CI); --site-dir=<path> for another folder
 ./kate status               # every site: namespace, domain, release, certificate, pods
 ./kate password kate        # backend user and password (--copy: to the clipboard)
 ./kate logs kate frontend -f   # logs of a site's pods, prefixed with pod and container
@@ -119,7 +120,7 @@ The script:
 Helm values, the last one wins:
 
 1. `k8s/values/cluster.yaml`
-2. `helm:` in the root `kate.yaml` (every site)
+2. `helm:` in `kate-global.yaml` (every site)
 3. what `./kate values` derives from the domain: media and Mercure URLs, where the HTTPRoute attaches, its hostnames
 4. `helm:` in `projects/<name>/kate.yaml`
 

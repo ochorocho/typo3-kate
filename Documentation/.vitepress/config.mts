@@ -38,7 +38,7 @@ export default withMermaid(defineConfig({
       {
         text: 'Reference',
         items: [
-          { text: 'Settings (kate.yaml)', link: '/reference/settings' },
+          { text: 'Settings (kate-global.yaml, kate.yaml)', link: '/reference/settings' },
           { text: 'Variables', link: '/reference/variables' },
           { text: 'How it works', link: '/reference/architecture' },
           { text: 'TYPO3 architecture', link: '/reference/typo3-architecture' },

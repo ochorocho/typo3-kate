@@ -25,7 +25,9 @@
 # Composer auth (may contain tokens)
 /auth.json
 
-# Your cluster settings: domain, tokens, Helm overrides (see kate.example.yaml)
+# Your cluster settings: domain, tokens, Helm overrides (see kate-global.example.yaml)
+/kate-global.yaml
+# its name before
 /kate.yaml
 
 # OS and IDE files

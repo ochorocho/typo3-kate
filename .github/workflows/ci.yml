@@ -27,7 +27,7 @@ jobs:
             composer validate --no-check-publish --no-check-all "${file}"
           done
       - name: Shell scripts
-        run: shellcheck -x kate infra/scripts/*.sh docker/ci/kate-ci
+        run: shellcheck -x kate infra/scripts/*.sh
       - name: gum (for ./kate)
         run: |
           version=2.0.2
@@ -42,7 +42,7 @@ jobs:
         # the template's cluster-wide helm:, the site's URLs and routes, then
         # the project's helm:
         run: |
-          yq '.helm // {}' kate.example.yaml > cluster-helm.yaml
+          yq '.helm // {}' kate-global.example.yaml > cluster-helm.yaml
           for file in projects/*/kate.yaml; do
             project="$(basename "$(dirname "${file}")")"
             domain="$(yq -r '.domain // ""' "${file}")"
