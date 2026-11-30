@@ -1,6 +1,6 @@
 # Deploy from GitLab CI
 
-A site can live in a repository of its own and be deployed by GitLab CI. The image `ghcr.io/ochorocho/typo3-kate-ci` has `./kate`, `k8s/`, the site Dockerfile, `config/system/` and `packages/`, plus the tools: docker with buildx, kubectl, helm, jq, yq and gum. In the site's checkout the job runs `kate deploy --site-dir`, which works the same on your machine.
+A site can live in a repository of its own and be deployed by GitLab CI. The image `ghcr.io/ochorocho/typo3-kate-ci` has `./kate`, `k8s/`, the site Dockerfile, `config/system/` and `packages/`, plus the tools: docker with buildx, kubectl, helm, jq, yq and gum. In the site's checkout the job runs `kate deploy`, which works the same on your machine.
 
 ## The site repository
 
@@ -13,7 +13,7 @@ config/sites/
 packages/                     the site's own extensions, if any
 ```
 
-`--site-dir` deploys the site in the current directory instead of `projects/<site>/`; `--site-dir=<path>` one in another folder. The site name is the folder's name, which in GitLab CI is the project name. To use a different name, pass it: `kate deploy my-site --site-dir`. A name must be lowercase letters, digits and dashes. It names the image and, unless `namespace:` says otherwise, the namespace.
+`kate deploy` without a site name deploys the current directory when it has a `kate.yaml`; `--site-dir` does the same without one, `--site-dir=<path>` deploys another folder. The site name is the folder's name, which in GitLab CI is the project name. To use a different name, pass it: `kate deploy my-site --site-dir` (with a name, `kate deploy` looks in `projects/` unless `--site-dir` is given). A name must be lowercase letters, digits and dashes. It names the image and, unless `namespace:` says otherwise, the namespace.
 
 The site's settings are always `kate.yaml` at the root of the folder that `--site-dir` points to. If the site sits in a subfolder of the repository, pass its path and the name: `kate deploy $CI_PROJECT_NAME --site-dir=site/`. Without a name the site would be called `site`, after the folder. The cluster-wide `kate-global.yaml` comes from `KATE_CONFIG` (see below). Inside the image, its default path is `/opt/kate/kate-global.yaml`. See [Where the files are](../reference/settings#where-the-files-are).
 
@@ -60,7 +60,7 @@ deploy:
     - docker context use dind
     - unset DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
   script:
-    - kate deploy --site-dir
+    - kate deploy
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 ```
@@ -74,14 +74,14 @@ On an executor that already has a Docker daemon (for example a socket mounted in
 ```yaml
   script:
     - docker run --privileged --rm tonistiigi/binfmt --install all
-    - kate deploy --site-dir
+    - kate deploy
 ```
 
 A deploy that only rolls out the current image again:
 
 ```yaml
   script:
-    - kate deploy --site-dir --no-build
+    - kate deploy --no-build
 ```
 
 Only `deploy` takes `--site-dir`. The other site commands (`password`, `logs`, `reprocess`, `remove`) find a site in `projects/` and run from a typo3-kate checkout.

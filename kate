@@ -6,7 +6,8 @@
 #   ./kate                                   menu
 #   ./kate deploy [<site>|--all] [--no-build]   (--all and the menu leave out kate)
 #   ./kate deploy [<site>] --site-dir[=<path>] [--no-build]  the site in the current
-#              directory (or <path>) instead of projects/ (CI)
+#              directory (or <path>) instead of projects/ (CI). Without a site,
+#              --all or --site-dir: the current directory if it has a kate.yaml
 #   ./kate new [<site>] [--domain <domain>] [--acme staging|production]
 #              [--namespace <ns>] [--php 8.5|8.4] [--node-ips] [--garage-ui] [--from <site>]
 #   ./kate status
@@ -350,6 +351,11 @@ cmd_deploy() {
       *) [ -z "${project}" ] || fail "one site, or --all"; project="$1"; shift ;;
     esac
   done
+  # Nothing named, but the current directory is a site (its kate.yaml): that one
+  if [ -z "${site_dir}" ] && [ -z "${project}" ] && [ "${all}" = false ] && [ -f kate.yaml ]; then
+    site_dir=.
+    note "Deploying the site in $(pwd) (it has a kate.yaml)"
+  fi
   # A site outside projects/, e.g. its own repository in CI: named after its folder
   if [ -n "${site_dir}" ]; then
     [ "${all}" = false ] || fail "--site-dir deploys one site, not --all"
