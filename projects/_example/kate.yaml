@@ -2,7 +2,10 @@
 # composer.json, composer.lock and config/sites/). Deploy: ./kate deploy <name>
 # Your own sites stay out of this repository (.gitignore: projects/* except
 # _example and kate), e.g. as a git repository of their own in projects/<name>/.
-# No secrets here either: those go into ./kate.yaml.
+# No secrets here either: those go into ./kate-global.yaml.
+#
+# String values may use environment variables: ${VAR}, or ${VAR:-default}
+# (e.g. from CI). An unset one without a default stops ./kate; $$ is a $.
 
 # Public hostname. The project gets its own Gateway listener and Let's Encrypt
 # certificate for it (DNS-01 via the Hetzner token in ./kate.yaml); point the

@@ -77,6 +77,29 @@ helm:                               # every site
 
 `./kate new <name>` writes it from `projects/_example/kate.yaml`.
 
+### Environment variables
+
+String values can come from the environment, e.g. from CI/CD variables:
+
+```yaml
+domain: ${SITE_DOMAIN}
+acme:
+  environment: ${ACME_ENVIRONMENT:-staging}
+helm:
+  typo3:
+    mailFrom: "noreply@${SITE_DOMAIN}"
+```
+
+| Written | Becomes |
+|---|---|
+| `${VAR}` | the variable's value. If it is unset, `./kate` stops and names it. Set to empty, it is empty |
+| `${VAR:-default}` | the value, or `default` if the variable is unset or empty |
+| `$$` | a single `$`, e.g. `"costs $$5"` |
+
+This applies to every `./kate` command that reads the site (`deploy`, `status`, `password`, `logs`, …), so set the variables on your machine too. It also applies to the file given with `--site-config`. Only values are expanded, not keys. A value written with a variable is always a string. `./kate`'s own switches accept that, e.g. `nodeIPs: ${NODE_IPS:-false}`. Helm values that must be a number or a boolean, e.g. `replicaCount`, don't: write those without a variable. Keep secrets out anyway: the file goes into the image as written.
+
+`kate-global.yaml` is read as written, without variables: OpenTofu reads it too, and wouldn't expand them.
+
 | Setting | Default | |
 |---|---|---|
 | `domain` | none | public hostname. The site gets its own Gateway and certificate, or uses the wildcard one if the domain is one level below `acme.wildcard.domain`. Without a domain the site answers on the node IPs |

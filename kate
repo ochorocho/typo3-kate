@@ -98,7 +98,7 @@ valid_name() { [[ "$1" =~ ^[a-z0-9]([-a-z0-9]{0,40}[a-z0-9])?$ ]]; }
 
 # load_project <site> [<dir>] [<file>]: PROJECT, PROJECT_DIR (default
 # projects/<site>), PROJECT_FILE (default <dir>/kate.yaml; SITE_FILE for
-# messages), NAMESPACE, DOMAIN,
+# messages), SITE_SETTINGS (its contents, variables expanded), NAMESPACE, DOMAIN,
 # ACME_ENVIRONMENT, NODE_IPS, ADMIN_USERNAME, ADMIN_EMAIL. Without a domain the
 # site answers on the node IPs.
 load_project() {
@@ -109,7 +109,15 @@ load_project() {
   [ -f "${PROJECT_DIR}/composer.json" ] || fail "no composer.json in ${PROJECT_DIR}"
   PROJECT_FILE="${3:-${PROJECT_DIR}/kate.yaml}"
   SITE_FILE="${PROJECT_FILE#"${ROOT}"/}"
-  setting() { if [ -f "${PROJECT_FILE}" ]; then yq -r "$1" "${PROJECT_FILE}"; else echo "$2"; fi; }
+  # ${VAR} and ${VAR:-default} in its string values come from the environment
+  # ($$ for a $); an unset variable without a default stops here
+  SITE_SETTINGS=""
+  if [ -f "${PROJECT_FILE}" ]; then
+    local expand='(.. | select(tag == "!!str")) |= envsubst(nu)'
+    SITE_SETTINGS="$(yq "${expand}" "${PROJECT_FILE}" 2>/dev/null)" \
+      || fail "${SITE_FILE}: $(yq "${expand}" "${PROJECT_FILE}" 2>&1 >/dev/null | sed 's/^Error: //')"
+  fi
+  setting() { if [ -f "${PROJECT_FILE}" ]; then yq -r "$1" <<<"${SITE_SETTINGS}"; else echo "$2"; fi; }
   NAMESPACE="$(setting ".namespace // \"${PROJECT}\"" "${PROJECT}")"
   DOMAIN="$(setting '.domain // ""' "")"
   ACME_ENVIRONMENT="$(setting '.acme.environment // "staging"' staging)"
@@ -725,7 +733,7 @@ YAML
   fi
   helm_values() { if [ -f "$1" ]; then yq '.helm // {}' "$1"; else echo "{}"; fi; }
   helm_values "${KATE_FILE}" > "${WORK_DIR}/cluster-kate.yaml"
-  helm_values "${PROJECT_FILE}" > "${WORK_DIR}/project-kate.yaml"
+  if [ -f "${PROJECT_FILE}" ]; then yq '.helm // {}' <<<"${SITE_SETTINGS}"; else echo "{}"; fi > "${WORK_DIR}/project-kate.yaml"
   wait_for "helm upgrade (migrations first, then the rollout)" \
     helm upgrade --install "${RELEASE}" "${ROOT}/k8s/charts/typo3" \
       --namespace "${NAMESPACE}" \
