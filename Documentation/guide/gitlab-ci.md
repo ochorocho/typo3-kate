@@ -15,7 +15,7 @@ packages/                     the site's own extensions, if any
 
 `kate deploy` without a site name deploys the current directory when it has a `kate.yaml`; `--site-dir` does the same without one, `--site-dir=<path>` deploys another folder. The site name is the folder's name, which in GitLab CI is the project name. To use a different name, pass it: `kate deploy my-site --site-dir` (with a name, `kate deploy` looks in `projects/` unless `--site-dir` is given). A name must be lowercase letters, digits and dashes. It names the image and, unless `namespace:` says otherwise, the namespace.
 
-The site's settings are always `kate.yaml` at the root of the folder that `--site-dir` points to. If the site sits in a subfolder of the repository, pass its path and the name: `kate deploy $CI_PROJECT_NAME --site-dir=site/`. Without a name the site would be called `site`, after the folder. The cluster-wide `kate-global.yaml` comes from `KATE_CONFIG` (see below). Inside the image, its default path is `/opt/kate/kate-global.yaml`. See [Where the files are](../reference/settings#where-the-files-are).
+The site's settings are `kate.yaml` at the root of the site's folder, or the file given with `--site-config=<file>`, e.g. one per environment. If the site sits in a subfolder of the repository, pass its path and the name: `kate deploy $CI_PROJECT_NAME --site-dir=site/`. Without a name the site would be called `site`, after the folder. The cluster-wide `kate-global.yaml` comes from `KATE_CONFIG` (see below). Inside the image, its default path is `/opt/kate/kate-global.yaml`. See [Where the files are](../reference/settings#where-the-files-are).
 
 The image is built with the site as its own build context. `.git`, `vendor/`, `public/`, `var/`, `node_modules/` and `.ddev/` stay out of it.
 
@@ -84,7 +84,7 @@ A deploy that only rolls out the current image again:
     - kate deploy --no-build
 ```
 
-Only `deploy` takes `--site-dir`. The other site commands (`password`, `logs`, `reprocess`, `remove`) find a site in `projects/` and run from a typo3-kate checkout.
+Only `deploy` takes `--site-dir` and `--site-config`. The other site commands (`password`, `logs`, `reprocess`, `remove`) find a site in `projects/` and run from a typo3-kate checkout.
 
 ## Full example
 
@@ -146,6 +146,8 @@ deploy:
     # - kate deploy my-site --site-dir
     # The site in a subfolder of the repository:
     # - kate deploy $CI_PROJECT_NAME --site-dir=site/
+    # The settings from another file than kate.yaml (e.g. per environment):
+    # - kate deploy $CI_PROJECT_NAME-staging --site-config=deploy/staging.yaml
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG
@@ -165,6 +167,7 @@ redeploy:
 | `kate deploy` | script | deploys the current folder if it has a `kate.yaml`, named after the folder |
 | `<site>` | script | the site's name, instead of the folder's. It names the image and, unless `namespace:` in `kate.yaml` says otherwise, the namespace |
 | `--site-dir`, `--site-dir=<path>` | script | the current folder (also without a `kate.yaml`), or another one |
+| `--site-config=<file>` | script | the site's settings from `<file>` instead of its `kate.yaml`. Without a name or `--site-dir`, the current folder is the site |
 | `--no-build` | script | no new image: roll out the deployed one again |
 | `KUBECONFIG` | CI/CD variable (File) | the cluster. Required |
 | `REGISTRY` | CI/CD variable | `<master-ip>:30500`, where the image is pushed. Required in CI |

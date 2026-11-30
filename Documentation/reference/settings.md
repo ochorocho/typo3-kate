@@ -14,15 +14,18 @@ Every setting is optional. Without `kate-global.yaml` the cluster runs on IP add
 | File | Default path | Another path |
 |---|---|---|
 | `kate-global.yaml` | the repository root, next to `./kate` | `KATE_CONFIG=<path> ./kate …`. This applies to `./kate` only. OpenTofu in `infra/` always reads `../kate-global.yaml` |
-| a site's `kate.yaml` | `projects/<name>/kate.yaml` | always `kate.yaml` in the site's folder. To use another folder: `./kate deploy` in a folder with a `kate.yaml`, `./kate deploy --site-dir` (the current directory, with or without `kate.yaml`) or `./kate deploy --site-dir=<path>`. The site is then named after the folder, unless you pass a name: `./kate deploy <name> --site-dir=<path>` |
+| a site's `kate.yaml` | `projects/<name>/kate.yaml` | `./kate deploy --site-config=<file>` reads the settings from `<file>` instead, e.g. one file per environment. Without a site name or `--site-dir`, the current folder is then the site. Otherwise the file is `kate.yaml` in the site's folder. To use another folder: `./kate deploy` in a folder with a `kate.yaml`, `./kate deploy --site-dir` (the current directory, with or without `kate.yaml`) or `./kate deploy --site-dir=<path>`. The site is then named after the folder, unless you pass a name: `./kate deploy <name> --site-dir=<path>` |
 
 ```sh
 KATE_CONFIG=~/secrets/kate-global.yaml ./kate deploy shop     # cluster settings from elsewhere
 cd ~/sites/shop && ~/typo3-kate/kate deploy                    # the site in ~/sites/shop (it has a kate.yaml)
 ./kate deploy shop --site-dir=../sites/shop-staging            # the folder shop-staging, deployed as the site shop
+./kate deploy shop-staging --site-dir=../sites/shop --site-config=../sites/shop/staging.yaml   # the same code, other settings
 ```
 
-Only `deploy` takes `--site-dir`. The other site commands (`password`, `logs`, `reprocess`, `remove`, `garage`) find a site in `projects/<name>/` only.
+`--site-config` gives a file that must exist. Without it, a site's missing `kate.yaml` just means the defaults. With two settings files for one site, give each its own site name or `namespace:`. Otherwise both deploy into the same namespace.
+
+Only `deploy` takes `--site-dir` and `--site-config`. The other site commands (`password`, `logs`, `reprocess`, `remove`, `garage`) find a site in `projects/<name>/` only.
 
 ## `kate-global.yaml`
 

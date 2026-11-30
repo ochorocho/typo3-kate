@@ -8,6 +8,7 @@
 #   ./kate deploy [<site>] --site-dir[=<path>] [--no-build]  the site in the current
 #              directory (or <path>) instead of projects/ (CI). Without a site,
 #              --all or --site-dir: the current directory if it has a kate.yaml
+#              --site-config=<file>: the site's settings from <file>, not its kate.yaml
 #   ./kate new [<site>] [--domain <domain>] [--acme staging|production]
 #              [--namespace <ns>] [--php 8.5|8.4] [--node-ips] [--garage-ui] [--from <site>]
 #   ./kate status
@@ -95,8 +96,9 @@ list_projects() {
 
 valid_name() { [[ "$1" =~ ^[a-z0-9]([-a-z0-9]{0,40}[a-z0-9])?$ ]]; }
 
-# load_project <site> [<dir>]: PROJECT, PROJECT_DIR (default projects/<site>),
-# PROJECT_FILE, NAMESPACE, DOMAIN,
+# load_project <site> [<dir>] [<file>]: PROJECT, PROJECT_DIR (default
+# projects/<site>), PROJECT_FILE (default <dir>/kate.yaml; SITE_FILE for
+# messages), NAMESPACE, DOMAIN,
 # ACME_ENVIRONMENT, NODE_IPS, ADMIN_USERNAME, ADMIN_EMAIL. Without a domain the
 # site answers on the node IPs.
 load_project() {
@@ -105,7 +107,8 @@ load_project() {
     || fail "site name '${PROJECT}': lowercase letters, digits and dashes only (it names the image and namespace)"
   PROJECT_DIR="${2:-${ROOT}/projects/${PROJECT}}"
   [ -f "${PROJECT_DIR}/composer.json" ] || fail "no composer.json in ${PROJECT_DIR}"
-  PROJECT_FILE="${PROJECT_DIR}/kate.yaml"
+  PROJECT_FILE="${3:-${PROJECT_DIR}/kate.yaml}"
+  SITE_FILE="${PROJECT_FILE#"${ROOT}"/}"
   setting() { if [ -f "${PROJECT_FILE}" ]; then yq -r "$1" "${PROJECT_FILE}"; else echo "$2"; fi; }
   NAMESPACE="$(setting ".namespace // \"${PROJECT}\"" "${PROJECT}")"
   DOMAIN="$(setting '.domain // ""' "")"
@@ -113,28 +116,28 @@ load_project() {
   NODE_IPS="$(setting '.nodeIPs // false' false)"
   [ -n "${DOMAIN}" ] || NODE_IPS=true
   [[ "${ACME_ENVIRONMENT}" == staging || "${ACME_ENVIRONMENT}" == production ]] \
-    || fail "acme.environment in projects/${PROJECT}/kate.yaml must be staging or production"
+    || fail "acme.environment in ${SITE_FILE} must be staging or production"
   # Its DNS provider for DNS-01 (acme.providers in ./kate-global.yaml)
   ACME_PROVIDER="$(setting '.acme.provider // ""' "")"
   # The backend admin `typo3 setup` creates on the first install
   ADMIN_USERNAME="$(setting '.admin.username // "admin"' admin)"
   ADMIN_EMAIL="$(setting '.admin.email // "admin@typo3-kate.local"' admin@typo3-kate.local)"
   [[ "${ADMIN_USERNAME}" =~ ^[A-Za-z0-9._@-]{1,50}$ ]] \
-    || fail "admin.username in projects/${PROJECT}/kate.yaml: letters, digits and . _ @ - only, at most 50"
+    || fail "admin.username in ${SITE_FILE}: letters, digits and . _ @ - only, at most 50"
   [[ "${ADMIN_EMAIL}" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] \
-    || fail "admin.email in projects/${PROJECT}/kate.yaml is not an email address"
+    || fail "admin.email in ${SITE_FILE} is not an email address"
   # PHP version: one with a prebuilt base image
   PHP_VERSION="$(setting ".php // \"${PHP_VERSIONS%% *}\"" "${PHP_VERSIONS%% *}")"
   php_supported "${PHP_VERSION}" \
-    || fail "php: ${PHP_VERSION} in projects/${PROJECT}/kate.yaml: one of ${PHP_VERSIONS} (those have a base image)"
+    || fail "php: ${PHP_VERSION} in ${SITE_FILE}: one of ${PHP_VERSIONS} (those have a base image)"
   # imgproxy instead of ImageMagick (ochorocho/kate-imgproxy in composer.json)
   IMGPROXY="$(setting '.imgproxy.enabled // false' false)"
   [[ "${IMGPROXY}" == true || "${IMGPROXY}" == false ]] \
-    || fail "imgproxy.enabled in projects/${PROJECT}/kate.yaml must be true or false"
+    || fail "imgproxy.enabled in ${SITE_FILE} must be true or false"
   # Garage's admin API and web admin (./kate garage): off unless asked for
   GARAGE_UI="$(setting '.garage.ui // false' false)"
   [[ "${GARAGE_UI}" == true || "${GARAGE_UI}" == false ]] \
-    || fail "garage.ui in projects/${PROJECT}/kate.yaml must be true or false"
+    || fail "garage.ui in ${SITE_FILE} must be true or false"
 }
 
 # imgproxy_check: a site with imgproxy needs a domain (imgproxy fetches
@@ -142,7 +145,7 @@ load_project() {
 imgproxy_check() {
   [ "${IMGPROXY}" = true ] || return 0
   [ -n "${DOMAIN}" ] \
-    || fail "imgproxy.enabled needs a domain in projects/${PROJECT}/kate.yaml: imgproxy fetches the originals through it"
+    || fail "imgproxy.enabled needs a domain in ${SITE_FILE}: imgproxy fetches the originals through it"
   jq -e '.packages[] | select(.name == "ochorocho/kate-imgproxy")' "${PROJECT_DIR}/composer.lock" >/dev/null 2>&1 \
     || fail "imgproxy.enabled needs ochorocho/kate-imgproxy: ./kate composer ${PROJECT} require ochorocho/kate-imgproxy:@dev"
 }
@@ -339,22 +342,32 @@ YAML
 # 6. `helm upgrade --install` with k8s/charts/typo3. Values, last one wins:
 #    k8s/values/cluster.yaml, ./kate-global.yaml helm:, cmd_values, the site's helm:
 cmd_deploy() {
-  local usage="Usage: ./kate deploy [<site>|--all] [--no-build], or ./kate deploy [<site>] --site-dir[=<path>] [--no-build]"
-  local project="" all=false build=true asked=false site_dir=""
+  local usage="Usage: ./kate deploy [<site>|--all] [--no-build], or ./kate deploy [<site>] [--site-dir[=<path>]] [--site-config=<file>] [--no-build]"
+  local project="" all=false build=true asked=false site_dir="" site_config=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --no-build) build=false; shift ;;
       --all) all=true; shift ;;
       --site-dir) site_dir=.; shift ;;
       --site-dir=*) site_dir="${1#--site-dir=}"; [ -n "${site_dir}" ] || fail "${usage}"; shift ;;
+      --site-config) [ $# -ge 2 ] || fail "${usage}"; site_config="$2"; shift 2 ;;
+      --site-config=*) site_config="${1#--site-config=}"; [ -n "${site_config}" ] || fail "${usage}"; shift ;;
       -*) fail "${usage}" ;;
       *) [ -z "${project}" ] || fail "one site, or --all"; project="$1"; shift ;;
     esac
   done
-  # Nothing named, but the current directory is a site (its kate.yaml): that one
-  if [ -z "${site_dir}" ] && [ -z "${project}" ] && [ "${all}" = false ] && [ -f kate.yaml ]; then
+  # The site's settings from another file: it must exist (its kate.yaml may not)
+  if [ -n "${site_config}" ]; then
+    [ "${all}" = false ] || fail "--site-config is for one site, not --all"
+    [ -f "${site_config}" ] || fail "--site-config ${site_config} is not a file"
+    site_config="$(cd "$(dirname "${site_config}")" && pwd)/$(basename "${site_config}")"
+  fi
+  # Nothing named, but the current directory is a site (its kate.yaml, or
+  # settings given with --site-config): that one
+  if [ -z "${site_dir}" ] && [ -z "${project}" ] && [ "${all}" = false ] \
+      && { [ -f kate.yaml ] || [ -n "${site_config}" ]; }; then
     site_dir=.
-    note "Deploying the site in $(pwd) (it has a kate.yaml)"
+    note "Deploying the site in $(pwd) (settings: ${site_config:-its kate.yaml})"
   fi
   # A site outside projects/, e.g. its own repository in CI: named after its folder
   if [ -n "${site_dir}" ]; then
@@ -387,7 +400,7 @@ cmd_deploy() {
     return
   fi
 
-  load_project "${project}" ${site_dir:+"${site_dir}"}
+  load_project "${project}" "${site_dir}" "${site_config}"
   need docker kubectl helm jq yq openssl
   imgproxy_check
   if [ "${asked}" = true ]; then
@@ -416,14 +429,14 @@ cmd_deploy() {
         nodeIPs: (.l["gateway-access"] == "public")}]')"
   owner="$(kubectl get namespace "${NAMESPACE}" -o json 2>/dev/null | jq -r '.metadata.annotations["typo3-kate/project"] // ""' || true)"
   [ -z "${owner}" ] || [ "${owner}" = "${PROJECT}" ] \
-    || fail "namespace ${NAMESPACE} belongs to site ${owner}: set another namespace in projects/${PROJECT}/kate.yaml"
+    || fail "namespace ${NAMESPACE} belongs to site ${owner}: set another namespace in ${SITE_FILE}"
   if [ -n "${DOMAIN}" ]; then
     taken="$(jq -r --arg d "${DOMAIN}" '.[] | select(.domain == $d) | "\(.project) (namespace \(.ns))"' <<<"${others}")"
     [ -z "${taken}" ] || fail "${DOMAIN} is already the domain of ${taken}"
   fi
   if [ "${NODE_IPS}" = true ]; then
     taken="$(jq -r '.[] | select(.nodeIPs) | "\(.project) (namespace \(.ns))"' <<<"${others}")"
-    [ -z "${taken}" ] || fail "only one site can answer on the node IPs and ${taken} does: give projects/${PROJECT}/kate.yaml a domain"
+    [ -z "${taken}" ] || fail "only one site can answer on the node IPs and ${taken} does: give ${SITE_FILE} a domain"
   fi
 
   # 1. image
@@ -546,11 +559,11 @@ cmd_deploy() {
     else
       issuer="$(issuer_for "${ACME_ENVIRONMENT}")"
       local provider="${ACME_PROVIDER:-$(dns_default)}"
-      dns_provider_check "${provider}" "acme.provider in projects/${PROJECT}/kate.yaml"
+      dns_provider_check "${provider}" "acme.provider in ${SITE_FILE}"
       route_args+=(--hostname "${DOMAIN}" --issuer "${issuer}" --dns-provider "${provider}")
       # Before the Certificate exists: a saved copy spares a new order
       restore_certificate "${NAMESPACE}" site-tls "${DOMAIN}" "${issuer}" "${DOMAIN}" \
-        || warn_new_production "${issuer}" "${NAMESPACE}" site-tls "${DOMAIN}" "acme.environment in projects/${PROJECT}/kate.yaml"
+        || warn_new_production "${issuer}" "${NAMESPACE}" site-tls "${DOMAIN}" "acme.environment in ${SITE_FILE}"
       kubectl -n gateway-system delete referencegrant "site-${NAMESPACE}" --ignore-not-found >/dev/null
     fi
   fi
@@ -573,7 +586,7 @@ cmd_deploy() {
   elif [ -n "${DOMAIN}" ]; then
     wait_for "Let's Encrypt certificate for ${DOMAIN} (DNS-01, a few minutes the first time)" \
       "$0" __wait-certificate "${NAMESPACE}" site \
-      || certificate_failed "${NAMESPACE}" site "${DOMAIN}" "acme.environment in projects/${PROJECT}/kate.yaml"
+      || certificate_failed "${NAMESPACE}" site "${DOMAIN}" "acme.environment in ${SITE_FILE}"
     save_certificate "${NAMESPACE}" site-tls "${DOMAIN}"
     wait_for "Gateway" kubectl -n "${NAMESPACE}" wait gateway/site --for=condition=Programmed --timeout=2m
   fi
@@ -1744,11 +1757,12 @@ _kate() {
       new:--acme) words="staging production" ;;
       new:--php) words="8.5 8.4" ;;
       new:--from) words="${sites}" ;;
+      deploy:--site-config) mapfile -t COMPREPLY < <(compgen -f -- "${cur}"); return ;;
       manifests:--issuer) words="letsencrypt letsencrypt-staging" ;;
       new:--domain | new:--namespace | values:--hostname | manifests:--hostname | logs:--since | logs:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port) COMPREPLY=(); return ;;
       *)
         case "${cmd}" in
-          deploy) words="${deployable} --all --no-build --site-dir" ;;
+          deploy) words="${deployable} --all --no-build --site-dir --site-config" ;;
           new) words="--domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from" ;;
           remove) words="${sites} --yes --delete-volumes" ;;
           password) words="${sites} --copy" ;;
@@ -1809,11 +1823,12 @@ _kate() {
     new:--acme) compadd staging production; return ;;
     new:--php) compadd 8.5 8.4; return ;;
     new:--from) compadd -a sites; return ;;
+    deploy:--site-config) _files; return ;;
     manifests:--issuer) compadd letsencrypt letsencrypt-staging; return ;;
     new:--domain|new:--namespace|values:--hostname|manifests:--hostname|logs:--since|logs:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port) _message 'value'; return ;;
   esac
   case "${cmd}" in
-    deploy) compadd -- ${sites:#kate}; compadd -- --all --no-build --site-dir ;;
+    deploy) compadd -- ${sites:#kate}; compadd -- --all --no-build --site-dir --site-config ;;
     new) compadd -- --domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from ;;
     remove) compadd -a sites; compadd -- --yes --delete-volumes ;;
     password) compadd -a sites; compadd -- --copy ;;
