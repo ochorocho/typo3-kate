@@ -39,12 +39,41 @@ projects/<name>/
 ├── composer.json    the site's packages; path repository ../../packages/*
 ├── composer.lock
 ├── config/sites/    site configuration
+├── config/system/additional.php  optional: the site's own TYPO3 settings, see below
 └── packages/        the site's own extensions, e.g. its site package (path repository packages/*)
 ```
 
 Only `projects/_example` (the template) and `projects/kate` are part of this repository. Every other folder in `projects/` is git-ignored, so your own sites stay local, for example as a git repository of their own cloned into `projects/<name>/`. `./kate deploy` doesn't care either way.
 
-Shared by all sites, in the repository root: `packages/` (`k8s-health`, `k8s-starter`), `config/system/` (the cluster glue: all configuration from environment variables; a site must not have its own, the image build refuses it), `docker/`, `k8s/` and `infra/`.
+Shared by all sites, in the repository root: `packages/` (`k8s-health`, `k8s-starter`), `config/system/` (the cluster glue: all configuration from environment variables), `docker/`, `k8s/` and `infra/`. The image build replaces a site's own `config/system/`, e.g. the one a DDEV project brings, except its `additional.php` (see below).
+
+Settings of one site go in its own `config/system/additional.php`. The image build keeps that file instead of the shared one and adds the shared one's ending to the image's copy:
+
+```php
+require __DIR__ . '/kubernetes.php';                // the cluster glue, last, so it wins
+\B13\StderrLogging\StderrLogging::configure();      // logs as JSON lines to stderr
+```
+
+Values that differ per environment come in as environment variables through `helm.typo3.extraEnv` in the site's `kate.yaml`:
+
+```php
+<?php
+// projects/<name>/config/system/additional.php
+$GLOBALS['TYPO3_CONF_VARS']['SYS']['sitename'] = getenv('SITE_NAME') ?: 'Shop';
+```
+
+```yaml
+# projects/<name>/kate.yaml
+helm:
+  typo3:
+    extraEnv:
+      SITE_NAME: Shop
+```
+
+- **Already there:** if the file already requires `kubernetes.php` (in code, not just a comment), it stays as it is. The site then decides where it comes, for example before its own settings, so those can override the cluster's.
+- **What stays the same:** the file in the site's repository isn't changed, so DDEV keeps working without `kubernetes.php`. A closing `?>` at the end is removed in the image's copy.
+- **What is replaced:** everything else in the site's `config/system/` (`settings.php`, …) is replaced by the shared files, and the build log names each one. A site without its own `additional.php` gets the shared one.
+- **Needs:** the site's `composer.json` must require what `kubernetes.php` uses (`b13/distributed-locks`, `b13/stderr-logging`), as `projects/kate` does.
 
 `projects/<name>/kate.yaml`:
 

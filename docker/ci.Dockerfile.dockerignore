@@ -6,6 +6,7 @@
 !docker/Dockerfile.dockerignore
 !docker/settings.php
 !docker/prepare-settings.php
+!docker/prepare-additional.php
 !config/system/
 config/system/settings.php
 !packages/

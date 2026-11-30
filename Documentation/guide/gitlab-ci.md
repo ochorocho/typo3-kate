@@ -10,8 +10,11 @@ The repository holds what `projects/<name>/` holds in typo3-kate:
 kate.yaml                     domain, acme.environment, namespace, helm: (no secrets)
 composer.json, composer.lock  path repositories ../../packages/* (shared) and packages/* (its own) both work
 config/sites/
+config/system/additional.php  optional: the site's own TYPO3 settings, kubernetes.php is added at build time (see the TYPO3 guide)
 packages/                     the site's own extensions, if any
 ```
+
+A DDEV project can be deployed as it is: the image build replaces its `config/system/` with typo3-kate's shared one, except its `additional.php`. That one stays and gets `kubernetes.php` added at its end, so the cluster's settings win. Its `settings.php` doesn't run in the cluster.
 
 `kate deploy` without a site name deploys the current directory when it has a `kate.yaml`; `--site-dir` does the same without one, `--site-dir=<path>` deploys another folder. The site name is the folder's name, which in GitLab CI is the project name. To use a different name, pass it: `kate deploy my-site --site-dir` (with a name, `kate deploy` looks in `projects/` unless `--site-dir` is given). A name must be lowercase letters, digits and dashes. It names the image and, unless `namespace:` says otherwise, the namespace.
 

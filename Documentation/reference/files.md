@@ -56,7 +56,8 @@ packages/                      shared: k8s-health (health checks), k8s-starter (
 docker/                        production image, built per site (--build-arg PROJECT=<name>, PHP_VERSION, BASE_VARIANT)
                                on base.Dockerfile, the runtime published as ghcr.io/ochorocho/typo3-kate-base:<php>
                                (ImageMagick 7) and :<php>-imgproxy (no image tools);
-                               prepare-settings.php runs at build time
+                               prepare-settings.php runs at build time, prepare-additional.php too
+                               (a site's own additional.php: kubernetes.php added at its end)
                                ci.Dockerfile: the CI image ghcr.io/ochorocho/typo3-kate-ci (./kate and its tools,
                                for ./kate deploy --site-dir, see Deploy from GitLab CI)
 kate                           the one script (needs gum): deploy, new, status, remove;

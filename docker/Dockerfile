@@ -49,15 +49,26 @@ COPY --from=site / projects/${PROJECT}/
 WORKDIR /src/projects/${PROJECT}
 RUN test -n "${PROJECT}" && test -f composer.json \
         || { echo "Build with --build-arg PROJECT=<name of a folder in projects/>" >&2; exit 1; } \
-    && test ! -e config/system \
-        || { echo "projects/${PROJECT}/config/system/ is shared: use the repository's config/system/" >&2; exit 1; }
+    # config/system/ is shared (e.g. a DDEV one is replaced), except the site's
+    # own additional.php: its settings, with kubernetes.php added at its end (below)
+    && if [ -e config/system ]; then \
+         find config/system -mindepth 1 -maxdepth 1 ! -name additional.php \
+           -exec echo "projects/${PROJECT}/{} is replaced by the shared config/system/" \; -exec rm -rf {} + >&2; \
+       fi
 # Copies instead of symlinks, so vendor/ works without /src/packages
 ENV COMPOSER_MIRROR_PATH_REPOS=1
 RUN composer install --no-dev --no-interaction --no-progress --no-scripts --prefer-dist --no-autoloader
 
-# Shared by all projects: the cluster glue in config/system and the settings
-COPY config/system/ config/system/
-COPY docker/settings.php docker/prepare-settings.php docker/
+# Shared by all projects: the cluster glue in config/system and the settings.
+# A site's own additional.php stays and requires kubernetes.php at its end.
+COPY config/system/ /src/config-system/
+COPY docker/settings.php docker/prepare-settings.php docker/prepare-additional.php docker/
+RUN mkdir -p config/system \
+    && if [ -f config/system/additional.php ]; then \
+         rm /src/config-system/additional.php && php docker/prepare-additional.php config/system/additional.php; \
+       fi \
+    && cp -a /src/config-system/. config/system/ && rm -rf /src/config-system \
+    && php -l config/system/additional.php >/dev/null
 # (the TYPO3 Composer plugins run on dump-autoload and publish extension assets)
 RUN composer dump-autoload --no-dev --optimize --classmap-authoritative \
     # the environment-free settings.php (the DDEV one never enters the build context)
