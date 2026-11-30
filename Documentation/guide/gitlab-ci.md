@@ -173,6 +173,63 @@ redeploy:
 | `RELEASE` | `variables:` | the Helm release name. Default: `typo3`. Change it only together with every other place that deploys the site |
 | `BASE_IMAGE` | `variables:` | the runtime base image without its tag. Default: `ghcr.io/ochorocho/typo3-kate-base` |
 
+## With the GitLab agent (KAS)
+
+With the [GitLab agent for Kubernetes](https://docs.gitlab.com/user/clusters/agent/ci_cd_workflow/), the job reaches the Kubernetes API through GitLab (KAS) instead of port 6443 on the master. This hasn't been tried with `./kate` yet, so check the points under [Limits](#limits) with a first deploy.
+
+### Setup
+
+1. Install the agent (`agentk`) in the cluster and register it in a GitLab project, as GitLab's docs describe.
+2. In that agent project, allow the site's project in `.gitlab/agents/<agent-name>/config.yaml`:
+
+   ```yaml
+   ci_access:
+     projects:
+       - id: path/to/site/project
+     # or every project of a group:
+     # groups:
+     #   - id: path/to/group
+   ```
+
+   The change takes a minute or two to arrive.
+3. In the site project, **don't** set a `KUBECONFIG` variable. GitLab gives every authorized job a kubeconfig and puts its path in `$KUBECONFIG`, which `./kate` reads already. `REGISTRY` and `KATE_CONFIG` stay as in [CI/CD variables](#ci-cd-variables).
+4. Choose the agent's context before the deploy. No variable does this for a plain job: `KUBE_CONTEXT` only applies to Auto DevOps.
+
+```yaml
+deploy:
+  extends: .kate            # from the full example above
+  before_script:
+    # the agent's context: <path/to/agent/project>:<agent-name>
+    # (kubectl config get-contexts lists them)
+    - kubectl config use-context path/to/agent/project:kate
+    # Docker-in-Docker as in the full example
+    - >
+      docker context create dind
+      --docker "host=${DOCKER_HOST},ca=${DOCKER_CERT_PATH}/ca.pem,cert=${DOCKER_CERT_PATH}/cert.pem,key=${DOCKER_CERT_PATH}/key.pem"
+    - docker context use dind
+    - unset DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+  script:
+    - kate deploy
+```
+
+A job's own `before_script:` replaces the one from `.kate`, so it has to repeat the Docker lines.
+
+### Limits
+
+- **The registry is still reached directly.** KAS only forwards Kubernetes API calls. The image push goes from the runner to `REGISTRY` (`<master-ip>:30500`, plain HTTP). The runner still needs that port, only 6443 is no longer needed.
+- **`kubectl exec`.** `./kate deploy` uses it to serve the Garage bucket, to check and fill the database on a first install, and to flush the cache afterwards. Older GitLab versions didn't support `exec` through the agent. The current docs no longer list it as unsupported, but don't confirm it either. If the deploy stops at `garage bucket website` or the database check, this is why.
+- **Permissions.** By default a job has the rights of the service account the agent was installed with. `./kate deploy` needs these cluster-wide:
+  - creating and labelling namespaces
+  - reading nodes
+  - Gateways, Certificates and ReferenceGrants, including in `gateway-system`
+  - the CoreDNS ConfigMap in `kube-system`, for sites with imgproxy
+  - the mariadb-operator resources
+  - Secrets, Pods, StatefulSets and Helm releases in the site's namespace
+
+  With impersonation (`access_as: ci_job` in the agent config), grant these to the job identity, the group `gitlab:ci_job`, yourself.
+- **No SSH fallback.** If the API check (`/readyz`) fails through KAS, `./kate` tries an SSH tunnel to the master, which can't work with the agent's kubeconfig. The error then says the cluster isn't reachable, not even through SSH: check the context and `ci_access` first.
+- **kubectl 1.27.0 and 1.27.1** return HTTP 426 errors through KAS. The image has a newer kubectl.
+
 ## What differs from a deploy on your machine
 
 - **Certificate copies:** `./kate` keeps a copy of each issued certificate in `~/.local/state/typo3-kate/certificates/` and restores it into a rebuilt cluster (see [Public domain & Let's Encrypt](./public-access)). A CI job forgets these copies, so after a cluster rebuild the CI deploy orders new certificates. That counts against Let's Encrypt's limit of 5 per week. Deploy from your machine once after a rebuild. Don't cache the directory in CI: it holds private keys.
