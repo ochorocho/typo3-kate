@@ -31,7 +31,7 @@ $env = static fn (string $name, ?string $default = null): ?string
 $GLOBALS['TYPO3_CONF_VARS']['SYS']['encryptionKey'] = $env('TYPO3_ENCRYPTION_KEY', '');
 // A password hash, e.g. php -r 'echo password_hash("...", PASSWORD_ARGON2ID), "\n";'
 // Empty = no Install Tool login in the cluster.
-$GLOBALS['TYPO3_CONF_VARS']['BE']['installToolPassword'] = $env('TYPO3_INSTALL_TOOL_PASSWORD', '');
+$GLOBALS['TYPO3_CONF_VARS']['BE']['installToolPassword'] = $env('TYPO3_INSTALLTOOL_PASSWORD', '');
 $GLOBALS['TYPO3_CONF_VARS']['SYS']['trustedHostsPattern'] = $env('TYPO3_TRUSTED_HOSTS_PATTERN', 'SERVER_NAME');
 $GLOBALS['TYPO3_CONF_VARS']['SYS']['displayErrors'] = 0;
 $GLOBALS['TYPO3_CONF_VARS']['BE']['debug'] = false;
@@ -56,11 +56,11 @@ $GLOBALS['TYPO3_CONF_VARS']['DB']['Connections']['Default'] = array_replace(
         'driver'   => $env('TYPO3_DB_DRIVER', 'mysqli'),
         'host'     => $env('TYPO3_DB_HOST', 'mariadb-primary'),
         'port'     => (int)$env('TYPO3_DB_PORT', '3306'),
-        'dbname'   => $env('TYPO3_DB_NAME', 'typo3'),
-        'user'     => $env('TYPO3_DB_USER', 'typo3'),
+        'dbname'   => $env('TYPO3_DB_DBNAME', 'typo3'),
+        'user'     => $env('TYPO3_DB_USERNAME', 'typo3'),
         'password' => $env('TYPO3_DB_PASSWORD', ''),
-        'charset'  => 'utf8mb4',
-        'tableoptions' => ['charset' => 'utf8mb4', 'collate' => 'utf8mb4_unicode_ci'],
+        'charset'  => $env('TYPO3_DB_CHARSET', 'utf8mb4'),
+        'tableoptions' => ['charset' => $env('TYPO3_DB_CHARSET', 'utf8mb4'), 'collate' => 'utf8mb4_unicode_ci'],
     ]
 );
 if ($env('TYPO3_DB_TLS') === '1') {
@@ -170,7 +170,7 @@ if ($dsn = $env('TYPO3_MAIL_DSN')) {
     $GLOBALS['TYPO3_CONF_VARS']['MAIL']['transport'] = 'dsn';
     $GLOBALS['TYPO3_CONF_VARS']['MAIL']['dsn'] = $dsn;
 }
-$GLOBALS['TYPO3_CONF_VARS']['MAIL']['defaultMailFromAddress'] = $env('TYPO3_MAIL_FROM', 'noreply@example.com');
+$GLOBALS['TYPO3_CONF_VARS']['MAIL']['defaultMailFromAddress'] = $env('TYPO3_MAIL_FROM_ADDRESS', 'noreply@example.com');
 
 // ---------------------------------------------------------------------------
 // Image processing

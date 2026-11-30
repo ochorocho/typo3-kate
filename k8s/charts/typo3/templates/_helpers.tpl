@@ -84,15 +84,15 @@ app.kubernetes.io/component: {{ .component }}
   value: {{ .Values.typo3.reverseProxyIP | quote }}
 - name: TYPO3_LOG_LEVEL
   value: {{ .Values.typo3.logLevel | quote }}
-- name: TYPO3_MAIL_FROM
+- name: TYPO3_MAIL_FROM_ADDRESS
   value: {{ .Values.typo3.mailFrom | quote }}
 - name: TYPO3_DB_HOST
   value: {{ .Values.database.host | quote }}
 - name: TYPO3_DB_PORT
   value: {{ .Values.database.port | quote }}
-- name: TYPO3_DB_NAME
+- name: TYPO3_DB_DBNAME
   value: {{ .Values.database.name | quote }}
-- name: TYPO3_DB_USER
+- name: TYPO3_DB_USERNAME
   value: {{ .Values.database.user | quote }}
 - name: TYPO3_DB_TLS
   value: {{ ternary "1" "0" .Values.database.tls | quote }}
