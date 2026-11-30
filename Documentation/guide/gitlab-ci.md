@@ -27,7 +27,7 @@ Set them under **Settings → CI/CD → Variables**. Mark the secret ones *Maske
 |---|---|---|
 | `KUBECONFIG` | File | `infra/kubeconfig` from `tofu apply` |
 | `REGISTRY` | Variable | `<master-ip>:30500`, the cluster registry (`tofu output -raw registry`). When it is set, the job doesn't need tofu or infra/'s state |
-| `KATE_CONFIG` | File | optional: `kate-global.yaml` with the DNS provider tokens. Needed for a site with a domain. Any path works, e.g. `ci/kate-global.yaml` for a file in the repository without secrets |
+| `KATE_CONFIG` | File | optional: `kate-global.yaml` with the DNS provider tokens. Needed for a site with its own certificate. Without it, a site under the cluster's wildcard certificate uses that one. Any path works, e.g. `ci/kate-global.yaml` for a file in the repository without secrets |
 | `IMAGE_TAG` | Variable | optional: the image tag. Default: the site repository's commit. The release always uses the digest |
 
 The runner has to reach the master on port 6443 (Kubernetes API) and 30500 (registry, plain HTTP). If it can't reach the API, `./kate` tries an SSH tunnel as `ubuntu@<master-ip>`. That only works with a key the nodes accept (`ssh.authorizedKeys` in `kate-global.yaml`) and a running ssh-agent in the job.
@@ -236,6 +236,9 @@ A job's own `before_script:` replaces the one from `.kate`, so it has to repeat 
 ## What differs from a deploy on your machine
 
 - **Certificate copies:** `./kate` keeps a copy of each issued certificate in `~/.local/state/typo3-kate/certificates/` and restores it into a rebuilt cluster (see [Public domain & Let's Encrypt](./public-access)). A CI job forgets these copies, so after a cluster rebuild the CI deploy orders new certificates. That counts against Let's Encrypt's limit of 5 per week. Deploy from your machine once after a rebuild. Don't cache the directory in CI: it holds private keys.
+- **New certificates for every deploy?** Let's Encrypt only issues one when a site has no certificate yet, not on every deploy. Two things cause new orders anyway:
+  - **The same site deployed from CI and from your machine with different settings.** Without `KATE_CONFIG`, a CI deploy uses the wildcard certificate that is already in the cluster (`gateway-system/wildcard`), like a deploy with `acme.wildcard`. With a `kate-global.yaml` that has no `acme.wildcard`, the site gets a certificate of its own. The next deploy with the wildcard removes it again, and so on. Give CI the same `kate-global.yaml` as your machine, or none.
+  - **A site name that changes between jobs.** The name is the checkout folder's, and some executors use a different folder per job. A new name means a new namespace, so also a new database and a new certificate. Pass the name: `kate deploy $CI_PROJECT_NAME --site-dir`, or set `namespace:` in the site's `kate.yaml`.
 - **Interactive questions:** the job has no terminal, so `./kate` asks nothing. A missing value stops it with a message instead.
 - **Composer:** the image build runs `composer install` from `composer.lock` and passes no `auth.json`, so packages from private repositories don't install.
 

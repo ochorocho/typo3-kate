@@ -415,6 +415,7 @@ cmd_deploy() {
   fi
 
   connect
+  wildcard_from_cluster
   local image="${REGISTRY}/${PROJECT}" site_url="https://${DOMAIN:-${MASTER_IP}}"
 
   # 0. other sites. Each namespace records its site (annotations typo3-kate/*).
@@ -548,6 +549,8 @@ cmd_deploy() {
     wildcard="$(wildcard_for "${DOMAIN}")"
     if [ -n "${wildcard}" ]; then
       # One certificate for *.<wildcard> in gateway-system, shared by the sites
+      [ "${WILDCARD_FROM_CLUSTER}" = false ] \
+        || note "No ./kate-global.yaml: using the cluster's certificate *.${wildcard} (${WILDCARD_ENVIRONMENT})"
       issuer="$(issuer_for "${WILDCARD_ENVIRONMENT}")"
       local wildcard_provider="${WILDCARD_PROVIDER:-$(dns_default)}"
       dns_provider_check "${wildcard_provider}" "acme.wildcard.provider"
@@ -815,6 +818,27 @@ if [ -f "${KATE_FILE}" ] && command -v yq >/dev/null; then
   WILDCARD_ENVIRONMENT="$(yq -r '.acme.wildcard.environment // "staging"' "${KATE_FILE}")"
   WILDCARD_PROVIDER="$(yq -r '.acme.wildcard.provider // ""' "${KATE_FILE}")"
 fi
+WILDCARD_FROM_CLUSTER=false
+# wildcard_from_cluster: without ./kate-global.yaml (e.g. in CI) the wildcard
+# certificate the cluster already has. Otherwise such a deploy would order a
+# certificate of the site's own, which the next deploy with the file removes
+# again. A kate-global.yaml without acme.wildcard still means: no wildcard.
+wildcard_from_cluster() {
+  [ -z "${WILDCARD_DOMAIN}" ] || return 0
+  [ ! -f "${KATE_FILE}" ] || return 0
+  local json name
+  json="$(kubectl -n gateway-system get certificate wildcard -o json 2>/dev/null)" || return 0
+  name="$(jq -r '.spec.dnsNames[0] // ""' <<<"${json}")"
+  [[ "${name}" == "*."?* ]] || return 0
+  WILDCARD_DOMAIN="${name#"*."}"
+  if [ "$(jq -r '.spec.issuerRef.name // ""' <<<"${json}")" = letsencrypt ]; then
+    WILDCARD_ENVIRONMENT=production
+  else
+    WILDCARD_ENVIRONMENT=staging
+  fi
+  WILDCARD_PROVIDER="$(jq -r '.metadata.labels["typo3-kate/dns-provider"] // ""' <<<"${json}")"
+  WILDCARD_FROM_CLUSTER=true
+}
 
 # --- DNS providers ----------------------------------------------------------------------
 # acme.providers in ./kate-global.yaml, rendered into the ClusterIssuers by infra/dns.tf.
@@ -1248,6 +1272,7 @@ cmd_new() {
 cmd_status() {
   need kubectl helm jq yq
   connect
+  wildcard_from_cluster
   local rows=() p state cert pods garage
   for p in $(list_projects); do
     load_project "${p}"

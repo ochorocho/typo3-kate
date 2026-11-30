@@ -109,6 +109,8 @@ acme:
 
 `./kate deploy` then creates the Certificate `wildcard` (`*.ochorocho.dev`, Secret `wildcard-tls`) in `gateway-system` once, or restores its saved copy, and every site whose domain is exactly one level below it uses it: its Gateway refers to the shared Secret, allowed by a ReferenceGrant `site-<namespace>` in `gateway-system`. Such a site's own Certificate is saved and removed once its Gateway runs with the wildcard. Sites on other domains (or deeper, like `a.b.ochorocho.dev`) keep their own certificate; `acme.environment` in a site's `kate.yaml` only applies to those.
 
+A deploy without `kate-global.yaml`, e.g. from [GitLab CI](./gitlab-ci) without `KATE_CONFIG`, takes the wildcard from the cluster: it uses the existing Certificate `wildcard` in `gateway-system` and orders nothing. A `kate-global.yaml` without `acme.wildcard` still means no wildcard: its sites get their own certificates.
+
 What it saves: one certificate per rebuild instead of one per site, so the limit of 50 certificates per week for all names under `ochorocho.dev` stays far away. The wildcard is one set of names, with its own 5 per week, kept across rebuilds like the others. Each site still needs a DNS record; a wildcard record `*.ochorocho.dev` pointing at your public IP spares that step for new sites.
 
 `./kate dns` sets the wildcard DNS record at Hetzner, with the same token: an A record `*.<domain>` pointing at your public address (`--ip`; without it, it suggests the address an existing site under the wildcard resolves to, or this machine's public IPv4 from api.ipify.org). It shows the current and the new value and asks before changing anything (`--yes` skips that). Records for single names still win over it.
