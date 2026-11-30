@@ -1,6 +1,6 @@
 # Variables
 
-All variables are defined in `infra/variables.tf`. Set them in `macos.tfvars`, `odroid.tfvars` or with `-var name=value`. Cluster-wide settings in `../kate.yaml` (`acme`, `ssh.authorizedKeys`) win over them; see [your settings](../guide/getting-started#your-settings).
+All variables are defined in `infra/variables.tf`. Set them in `macos.tfvars`, `odroid.tfvars` or with `-var name=value`. Cluster-wide settings in `../kate-global.yaml` (`acme`, `ssh.authorizedKeys`) win over them; see [your settings](../guide/getting-started#your-settings).
 
 ## Host
 
@@ -50,7 +50,7 @@ Not every combination is allowed: `socket_vmnet` requires `platform = "macos"`, 
 | `registry_node_port` | `30500` | NodePort of the cluster image registry (plain HTTP, on the master) |
 | `registry_size_gb` | `10` | Disk space for the registry |
 | `cert_manager_version` | `"v1.21.3"` | cert-manager Helm chart version |
-| `acme_email` | `null` | optional contact address for the Let's Encrypt account. `acme.email` in `../kate.yaml` wins |
+| `acme_email` | `null` | optional contact address for the Let's Encrypt account. `acme.email` in `../kate-global.yaml` wins |
 | `wait_for_cluster` | `true` | After copying the manifests, wait for the dashboard and the platform (registry, NFS driver, mariadb-operator, cert-manager, Let's Encrypt issuers, Gateway) |
 
 `acme_domain` and `acme_environment` are gone: each site sets `domain` and `acme.environment` in `projects/<name>/kate.yaml`, read by `./kate deploy`.

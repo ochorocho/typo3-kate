@@ -50,7 +50,7 @@ locals {
   registry = "${local.master.ip}:${var.registry_node_port}"
 
   # Let's Encrypt (the ClusterIssuers every site's certificate uses) is on
-  # while ../kate.yaml has an acme: section. The DNS providers' credentials
+  # while ../kate-global.yaml has an acme: section. The DNS providers' credentials
   # (acme.providers) must then come on every run (preconditions on
   # terraform_data.platform): without them the issuers would lose their
   # Secrets and no certificate would renew. Providers: dns.tf.
@@ -365,11 +365,16 @@ resource "terraform_data" "platform" {
   }
 
   lifecycle {
+    # Read as no settings, the old file would switch Let's Encrypt off
+    precondition {
+      condition     = fileexists(local.kate_file) || !fileexists(local.kate_file_old)
+      error_message = "The cluster settings are now ../kate-global.yaml: mv kate.yaml kate-global.yaml (in the repository root)."
+    }
     # Without credentials the Secrets would be emptied and renewals would fail.
     precondition {
       condition     = !local.acme_enabled || length(local.dns_providers) > 0
       error_message = <<-EOT
-        Let's Encrypt is on (acme: in kate.yaml), so a DNS provider is needed on every run: acme.providers in kate.yaml.
+        Let's Encrypt is on (acme: in kate-global.yaml), so a DNS provider is needed on every run: acme.providers in kate-global.yaml.
         Lost the Hetzner token? Read it from the cluster:
           ssh ubuntu@${local.master.ip} "sudo k3s kubectl -n cert-manager get secret dns-hetzner -o jsonpath='{.data.token}' | base64 -d"
       EOT
@@ -377,7 +382,7 @@ resource "terraform_data" "platform" {
     precondition {
       condition     = try(local.kate.acme.hetznerDnsToken, null) == null
       error_message = <<-EOT
-        acme.hetznerDnsToken in kate.yaml is gone: define the provider instead, with the same token:
+        acme.hetznerDnsToken in kate-global.yaml is gone: define the provider instead, with the same token:
           acme:
             providers:
               hetzner:
@@ -387,15 +392,15 @@ resource "terraform_data" "platform" {
     }
     precondition {
       condition     = alltrue([for name, p in local.dns_providers : contains(local.dns_provider_types, p.type)])
-      error_message = "acme.providers in kate.yaml: every provider needs a type, one of ${join(", ", local.dns_provider_types)}."
+      error_message = "acme.providers in kate-global.yaml: every provider needs a type, one of ${join(", ", local.dns_provider_types)}."
     }
     precondition {
       condition     = alltrue([for name, fields in local.dns_missing : length(fields) == 0])
-      error_message = "acme.providers in kate.yaml, missing settings: ${join("; ", [for name, fields in local.dns_missing : "${name}: ${join(", ", fields)}" if length(fields) > 0])}."
+      error_message = "acme.providers in kate-global.yaml, missing settings: ${join("; ", [for name, fields in local.dns_missing : "${name}: ${join(", ", fields)}" if length(fields) > 0])}."
     }
     precondition {
       condition     = !local.acme_enabled || length(local.dns_providers) == 0 || contains(local.dns_names, local.dns_default)
-      error_message = "acme.defaultProvider in kate.yaml must name one of acme.providers (needed when there are several and none is called hetzner)."
+      error_message = "acme.defaultProvider in kate-global.yaml must name one of acme.providers (needed when there are several and none is called hetzner)."
     }
   }
 }
@@ -421,7 +426,7 @@ resource "terraform_data" "authorized_keys" {
     precondition {
       condition = alltrue([for k in local.ssh_authorized_keys :
       can(regex("^(ssh-|ecdsa-|sk-)[A-Za-z0-9@.-]+ [A-Za-z0-9+/=]+( [ -~]*)?$", k))])
-      error_message = "ssh.authorizedKeys in kate.yaml: each entry must be one public key line, e.g. the contents of ~/.ssh/id_ed25519.pub."
+      error_message = "ssh.authorizedKeys in kate-global.yaml: each entry must be one public key line, e.g. the contents of ~/.ssh/id_ed25519.pub."
     }
   }
 }

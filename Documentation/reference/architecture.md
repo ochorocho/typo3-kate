@@ -12,7 +12,7 @@ flowchart TD
   domain --> boot["first boot: cloud-init<br/>static IP on lan0, /etc/hosts, SSH key,<br/>k3s config, install k3s (server or agent)"]
   boot --> ready["wait-for-cluster.sh<br/>nodes ready, writes infra/kubeconfig"]
   ready --> platform["push-manifests.sh<br/>platform manifests to the master,<br/>waits for registry, NFS, cert-manager, Gateway"]
-  ready --> keys["authorized-keys.sh<br/>SSH keys from kate.yaml on every node"]
+  ready --> keys["authorized-keys.sh<br/>SSH keys from kate-global.yaml on every node"]
 ```
 
 ## Resources
@@ -74,7 +74,7 @@ They are deliberately **not** part of cloud-init: a change to cloud-init rebuild
 | `gateway.yaml` | Traefik Gateway API, cluster CA certificate, `public-gateway` (http→https redirect, `https` on the node IPs) |
 | `mariadb-operator.yaml` | mariadb-operator |
 | `cert-manager.yaml` | cert-manager, Hetzner DNS webhook |
-| `acme.yaml` | only while `acme:` is in `../kate.yaml` (or a token is passed): token Secret, Let's Encrypt ClusterIssuers |
+| `acme.yaml` | only while `acme:` is in `../kate-global.yaml` (or a token is passed): token Secret, Let's Encrypt ClusterIssuers |
 
 Per-site objects are not here: `./kate deploy` creates them in each site's namespace (see below).
 

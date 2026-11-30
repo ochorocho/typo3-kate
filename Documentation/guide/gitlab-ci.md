@@ -1,6 +1,6 @@
 # Deploy from GitLab CI
 
-A site can live in a repository of its own and be deployed by GitLab CI. The image `ghcr.io/ochorocho/typo3-kate-ci` has `./kate`, `k8s/`, the site Dockerfile, `config/system/` and `packages/`, plus the tools: docker with buildx, kubectl, helm, jq, yq and gum. The job adds the site and runs `./kate deploy`, the same as on your machine.
+A site can live in a repository of its own and be deployed by GitLab CI. The image `ghcr.io/ochorocho/typo3-kate-ci` has `./kate`, `k8s/`, the site Dockerfile, `config/system/` and `packages/`, plus the tools: docker with buildx, kubectl, helm, jq, yq and gum. In the site's checkout the job runs `kate deploy --site-dir`, which works the same on your machine.
 
 ## The site repository
 
@@ -13,7 +13,11 @@ config/sites/
 packages/                     the site's own extensions, if any
 ```
 
-`kate-ci` copies the checkout to `/opt/kate/projects/<site>` (without `.git`, `vendor/`, `public/` and `var/`) and runs `kate <command> <site>`. The site name comes from `KATE_SITE`, or else from the GitLab project name. It must be lowercase letters, digits and dashes.
+`--site-dir` deploys the site in the current directory instead of `projects/<site>/`; `--site-dir=<path>` one in another folder. The site name is the folder's name, which in GitLab CI is the project name. To use a different name, pass it: `kate deploy my-site --site-dir`. A name must be lowercase letters, digits and dashes. It names the image and, unless `namespace:` says otherwise, the namespace.
+
+The site's settings are always `kate.yaml` at the root of the folder that `--site-dir` points to. If the site sits in a subfolder of the repository, pass its path and the name: `kate deploy $CI_PROJECT_NAME --site-dir=site/`. Without a name the site would be called `site`, after the folder. The cluster-wide `kate-global.yaml` comes from `KATE_CONFIG` (see below). Inside the image, its default path is `/opt/kate/kate-global.yaml`. See [Where the files are](../reference/settings#where-the-files-are).
+
+The image is built with the site as its own build context. `.git`, `vendor/`, `public/`, `var/`, `node_modules/` and `.ddev/` stay out of it.
 
 ## CI/CD variables
 
@@ -23,11 +27,10 @@ Set them under **Settings → CI/CD → Variables**. Mark the secret ones *Maske
 |---|---|---|
 | `KUBECONFIG` | File | `infra/kubeconfig` from `tofu apply` |
 | `REGISTRY` | Variable | `<master-ip>:30500`, the cluster registry (`tofu output -raw registry`). When it is set, the job doesn't need tofu or infra/'s state |
-| `KATE_CONFIG` | File | optional: the root `kate.yaml` with the DNS provider tokens. Needed for a site with a domain |
-| `KATE_SITE` | Variable | optional: the site name, if the project name doesn't fit |
-| `IMAGE_TAG` | Variable | optional: the image tag. Default: `$CI_COMMIT_SHORT_SHA`. The release always uses the digest |
+| `KATE_CONFIG` | File | optional: `kate-global.yaml` with the DNS provider tokens. Needed for a site with a domain. Any path works, e.g. `ci/kate-global.yaml` for a file in the repository without secrets |
+| `IMAGE_TAG` | Variable | optional: the image tag. Default: the site repository's commit. The release always uses the digest |
 
-The runner has to reach the master on port 6443 (Kubernetes API) and 30500 (registry, plain HTTP). If it can't reach the API, `./kate` tries an SSH tunnel as `ubuntu@<master-ip>`. That only works with a key the nodes accept (`ssh.authorizedKeys` in `kate.yaml`) and a running ssh-agent in the job.
+The runner has to reach the master on port 6443 (Kubernetes API) and 30500 (registry, plain HTTP). If it can't reach the API, `./kate` tries an SSH tunnel as `ubuntu@<master-ip>`. That only works with a key the nodes accept (`ssh.authorizedKeys` in `kate-global.yaml`) and a running ssh-agent in the job.
 
 ## .gitlab-ci.yml
 
@@ -57,7 +60,7 @@ deploy:
     - docker context use dind
     - unset DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
   script:
-    - kate-ci deploy
+    - kate deploy --site-dir
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 ```
@@ -71,17 +74,17 @@ On an executor that already has a Docker daemon (for example a socket mounted in
 ```yaml
   script:
     - docker run --privileged --rm tonistiigi/binfmt --install all
-    - kate-ci deploy
+    - kate deploy --site-dir
 ```
 
 A deploy that only rolls out the current image again:
 
 ```yaml
   script:
-    - kate-ci deploy --no-build
+    - kate deploy --site-dir --no-build
 ```
 
-Other site commands work the same way, e.g. `kate-ci reprocess` or `kate-ci logs migrations`.
+Only `deploy` takes `--site-dir`. The other site commands (`password`, `logs`, `reprocess`, `remove`) find a site in `projects/` and run from a typo3-kate checkout.
 
 ## What differs from a deploy on your machine
 

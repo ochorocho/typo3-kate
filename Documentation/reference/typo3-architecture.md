@@ -69,7 +69,7 @@ flowchart LR
 | RWX storage | `nfs-kernel-server` on the master + `csi-driver-nfs` | StorageClass `nfs`, `reclaimPolicy: Retain` |
 | Gateway API | k3s ships the CRDs; Traefik's provider is switched on | GatewayClass `traefik`, Gateway `gateway-system/public-gateway`: `https` on the node IPs for routes from the namespace labelled `gateway-access: public`, `http` only redirects. Each site with a domain has its own Gateway `site` (`./kate deploy`) |
 | TLS | OpenTofu `tls` provider: cluster CA + certificate for all node IPs | Secret `gateway-tls`, also Traefik's default certificate (`TLSStore default`), because browsers send no SNI for IP addresses |
-| Let's Encrypt | cert-manager, the Hetzner DNS webhook, ClusterIssuers with one DNS-01 solver per provider in `acme.providers` (while `acme:` is in `kate.yaml`) | each site's Certificate `site` in its namespace, or the shared wildcard Certificate in `gateway-system` for sites under `acme.wildcard`; Traefik picks it by SNI |
+| Let's Encrypt | cert-manager, the Hetzner DNS webhook, ClusterIssuers with one DNS-01 solver per provider in `acme.providers` (while `acme:` is in `kate-global.yaml`) | each site's Certificate `site` in its namespace, or the shared wildcard Certificate in `gateway-system` for sites under `acme.wildcard`; Traefik picks it by SNI |
 | mariadb-operator | HelmCharts `mariadb-operator-crds` + `mariadb-operator` | namespace `mariadb-system` |
 
 ## Why `settings.php` is prepared at build time

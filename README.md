@@ -117,7 +117,7 @@ k8s/                   everything that runs on the cluster
 docker/                production image (FrankenPHP, PHP 8.5), built per site
 config/system/         shared by all sites: configuration from env vars
 packages/              shared by all sites: health checks, site package, imgproxy glue
-kate.example.yaml      template for kate.yaml: cluster-wide settings (git-ignored)
+kate-global.example.yaml  template for kate-global.yaml: cluster-wide settings (git-ignored)
 Documentation/         VitePress docs (npm run dev)
 ```
 

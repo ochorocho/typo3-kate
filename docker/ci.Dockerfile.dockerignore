@@ -6,7 +6,6 @@
 !docker/Dockerfile.dockerignore
 !docker/settings.php
 !docker/prepare-settings.php
-!docker/ci/kate-ci
 !config/system/
 config/system/settings.php
 !packages/
