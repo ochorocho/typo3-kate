@@ -86,6 +86,93 @@ A deploy that only rolls out the current image again:
 
 Only `deploy` takes `--site-dir`. The other site commands (`password`, `logs`, `reprocess`, `remove`) find a site in `projects/` and run from a typo3-kate checkout.
 
+## Full example
+
+This example uses every option. Each job extends `.kate`, which holds the image, Docker-in-Docker and the settings. Remove what you don't need: only `kate deploy` and the CI/CD variables `KUBECONFIG` and `REGISTRY` are required.
+
+```yaml
+stages:
+  - deploy
+
+.kate:
+  stage: deploy
+  # :latest follows main; a dated tag (:<YYYYMMDD>) pins ./kate, the chart and the tools
+  image: ghcr.io/ochorocho/typo3-kate-ci:latest
+  services:
+    - name: docker:29-dind
+      alias: docker
+  variables:
+    # Docker-in-Docker with TLS (moved into a context in before_script)
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: /certs
+    DOCKER_CERT_PATH: /certs/client
+    DOCKER_TLS_VERIFY: "1"
+    # Set as CI/CD variables, not here:
+    #   KUBECONFIG   (File)  infra/kubeconfig
+    #   REGISTRY             <master-ip>:30500
+    #   KATE_CONFIG  (File)  kate-global.yaml, for a site with a domain
+    # Optional, with their defaults:
+    # IMAGE_TAG: $CI_COMMIT_SHORT_SHA             # default: the checkout's commit
+    # RELEASE: typo3                              # name of the Helm release
+    # BASE_IMAGE: ghcr.io/ochorocho/typo3-kate-base  # runtime base, :<php>[-imgproxy] is added
+    # KATE_CONFIG: ci/kate-global.yaml            # instead of the File variable: a file without secrets
+  # One deploy of this site at a time; a running deploy is never cancelled
+  resource_group: kate-$CI_PROJECT_NAME
+  interruptible: false
+  # Certificates, MariaDB and the Helm rollout (up to 15 minutes) on a first deploy
+  timeout: 45m
+  before_script:
+    # buildx can't create a builder from the DOCKER_* TLS variables
+    - >
+      docker context create dind
+      --docker "host=${DOCKER_HOST},ca=${DOCKER_CERT_PATH}/ca.pem,cert=${DOCKER_CERT_PATH}/cert.pem,key=${DOCKER_CERT_PATH}/key.pem"
+    - docker context use dind
+    - unset DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+    # Only if the runner's architecture differs from the cluster nodes'
+    - docker run --privileged --rm tonistiigi/binfmt --install all
+  environment:
+    name: production
+    url: https://www.example.com            # the domain from the site's kate.yaml
+
+# Build a new image and deploy it, on every commit to the default branch and on tags
+deploy:
+  extends: .kate
+  script:
+    # The checkout has a kate.yaml, so it is the site, named after the project:
+    - kate deploy
+    # The same, spelled out:
+    # - kate deploy --site-dir
+    # Another name than the project (image, and namespace unless kate.yaml sets one):
+    # - kate deploy my-site --site-dir
+    # The site in a subfolder of the repository:
+    # - kate deploy $CI_PROJECT_NAME --site-dir=site/
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+# Roll out the deployed image again (e.g. after a change to the cluster), by hand
+redeploy:
+  extends: .kate
+  script:
+    - kate deploy --no-build
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+```
+
+| Option | Where | What it does |
+|---|---|---|
+| `kate deploy` | script | deploys the current folder if it has a `kate.yaml`, named after the folder |
+| `<site>` | script | the site's name, instead of the folder's. It names the image and, unless `namespace:` in `kate.yaml` says otherwise, the namespace |
+| `--site-dir`, `--site-dir=<path>` | script | the current folder (also without a `kate.yaml`), or another one |
+| `--no-build` | script | no new image: roll out the deployed one again |
+| `KUBECONFIG` | CI/CD variable (File) | the cluster. Required |
+| `REGISTRY` | CI/CD variable | `<master-ip>:30500`, where the image is pushed. Required in CI |
+| `KATE_CONFIG` | CI/CD variable (File) or `variables:` | path to `kate-global.yaml`: DNS provider tokens, wildcard certificate, `helm:` for every site. Needed for a site with a domain |
+| `IMAGE_TAG` | `variables:` | the image's tag. Default: the checkout's commit. The release uses the digest either way |
+| `RELEASE` | `variables:` | the Helm release name. Default: `typo3`. Change it only together with every other place that deploys the site |
+| `BASE_IMAGE` | `variables:` | the runtime base image without its tag. Default: `ghcr.io/ochorocho/typo3-kate-base` |
+
 ## What differs from a deploy on your machine
 
 - **Certificate copies:** `./kate` keeps a copy of each issued certificate in `~/.local/state/typo3-kate/certificates/` and restores it into a rebuilt cluster (see [Public domain & Let's Encrypt](./public-access)). A CI job forgets these copies, so after a cluster rebuild the CI deploy orders new certificates. That counts against Let's Encrypt's limit of 5 per week. Deploy from your machine once after a rebuild. Don't cache the directory in CI: it holds private keys.
