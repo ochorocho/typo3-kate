@@ -6,7 +6,7 @@ const base = process.env.DOCS_BASE ?? '/'
 
 export default withMermaid(defineConfig({
   title: 'TYPO3 Kate',
-  description: '3-node Kubernetes cluster on KVM (Odroid H2) and macOS with TYPO3, built with OpenTofu',
+  description: 'TYPO3 sites on Kubernetes: the kate CLI, a k3s cluster and the tools around it',
   base,
   // head entries don't get the base path by themselves
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }]],
