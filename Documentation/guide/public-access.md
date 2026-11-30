@@ -90,9 +90,16 @@ Hetzner is one of five DNS providers: Cloudflare, AWS Route 53, DigitalOcean and
 
 Let's Encrypt issues at most **5 certificates per week for the same domain**, with no exceptions, and the allowance refills only slowly (one every 34 hours). Certificates live in the cluster, so every rebuild, and every `./kate remove` followed by a new deploy, would order a new one.
 
-That's why `./kate` keeps a copy of every issued certificate on the machine you deploy from: `~/.local/state/typo3-kate/certificates/<domain>.<issuer>.json`, readable only by you, because it holds the private key. `./kate deploy` writes it once the certificate is ready, and `./kate remove` writes it before deleting the namespace. When a site is deployed into a namespace without a certificate, `./kate deploy` restores the copy first if it is for the same domain and environment and valid for at least 7 more days. cert-manager then finds a valid certificate and orders nothing.
+That's why `./kate` keeps two copies of every issued certificate. Both hold the private key:
 
-`./kate certificates` lists the copies on this machine: domain, environment, expiry, days left and whether a deploy would restore it.
+| Copy | Where | Survives |
+|---|---|---|
+| on the machine you deploy from | `~/.local/state/typo3-kate/certificates/<domain>.<issuer>.json`, readable only by you | a rebuilt cluster |
+| in the cluster | Secret `copy.<domain>.<issuer>` in the namespace `typo3-kate-certificates` | a removed or renamed site namespace. Every machine that deploys sees it, CI jobs included |
+
+`./kate deploy` writes both once the certificate is ready, and `./kate remove` writes both before deleting the namespace. When a site is deployed into a namespace without a certificate, `./kate deploy` restores a copy first: the cluster's, else this machine's. A copy is only used if it is for the same domain and environment and valid for at least 7 more days. cert-manager then finds a valid certificate and orders nothing.
+
+`./kate certificates` lists the copies on this machine: domain, environment, expiry, days left and whether a deploy would restore it. The cluster's copies: `kubectl -n typo3-kate-certificates get secrets`.
 
 Only when there is no copy to restore does `./kate deploy` order a new production certificate, and it says so. Use `acme.environment: staging` while you rebuild clusters or try things out. `./kate new` suggests staging, and uses it when run without a terminal.
 

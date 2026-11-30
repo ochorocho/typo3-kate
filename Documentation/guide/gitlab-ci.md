@@ -228,6 +228,7 @@ A job's own `before_script:` replaces the one from `.kate`, so it has to repeat 
   - the CoreDNS ConfigMap in `kube-system`, for sites with imgproxy
   - the mariadb-operator resources
   - Secrets, Pods, StatefulSets and Helm releases in the site's namespace
+  - Secrets in `typo3-kate-certificates`, the cluster's certificate copies
 
   With impersonation (`access_as: ci_job` in the agent config), grant these to the job identity, the group `gitlab:ci_job`, yourself.
 - **No SSH fallback.** If the API check (`/readyz`) fails through KAS, `./kate` tries an SSH tunnel to the master, which can't work with the agent's kubeconfig. The error then says the cluster isn't reachable, not even through SSH: check the context and `ci_access` first.
@@ -235,10 +236,10 @@ A job's own `before_script:` replaces the one from `.kate`, so it has to repeat 
 
 ## What differs from a deploy on your machine
 
-- **Certificate copies:** `./kate` keeps a copy of each issued certificate in `~/.local/state/typo3-kate/certificates/` and restores it into a rebuilt cluster (see [Public domain & Let's Encrypt](./public-access)). A CI job forgets these copies, so after a cluster rebuild the CI deploy orders new certificates. That counts against Let's Encrypt's limit of 5 per week. Deploy from your machine once after a rebuild. Don't cache the directory in CI: it holds private keys.
+- **Certificate copies:** `./kate` keeps a copy of each issued certificate in the cluster (namespace `typo3-kate-certificates`) and on the machine that deploys (see [Certificates across rebuilds](./public-access#certificates-across-rebuilds)). A CI job uses the cluster's copy, so a new namespace gets its certificate back without a new order. A CI job forgets its own copies, though, so after a **cluster rebuild** the CI deploy orders new certificates. That counts against Let's Encrypt's limit of 5 per week. Deploy from your machine once after a rebuild. Don't cache the directory in CI: it holds private keys.
 - **New certificates for every deploy?** Let's Encrypt only issues one when a site has no certificate yet, not on every deploy. Two things cause new orders anyway:
   - **The same site deployed from CI and from your machine with different settings.** Without `KATE_CONFIG`, a CI deploy uses the wildcard certificate that is already in the cluster (`gateway-system/wildcard`), like a deploy with `acme.wildcard`. With a `kate-global.yaml` that has no `acme.wildcard`, the site gets a certificate of its own. The next deploy with the wildcard removes it again, and so on. Give CI the same `kate-global.yaml` as your machine, or none.
-  - **A site name that changes between jobs.** The name is the checkout folder's, and some executors use a different folder per job. A new name means a new namespace, so also a new database and a new certificate. Pass the name: `kate deploy $CI_PROJECT_NAME --site-dir`, or set `namespace:` in the site's `kate.yaml`.
+  - **A site name that changes between jobs.** The name is the checkout folder's, and some executors use a different folder per job. A new name means a new namespace, and so a new, empty database. The certificate comes back from the cluster's copy. Pass the name: `kate deploy $CI_PROJECT_NAME --site-dir`, or set `namespace:` in the site's `kate.yaml`.
 - **Interactive questions:** the job has no terminal, so `./kate` asks nothing. A missing value stops it with a message instead.
 - **Composer:** the image build runs `composer install` from `composer.lock` and passes no `auth.json`, so packages from private repositories don't install.
 

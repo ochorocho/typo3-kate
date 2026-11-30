@@ -584,7 +584,7 @@ cmd_deploy() {
       save_certificate "${NAMESPACE}" site-tls "${DOMAIN}"
       k delete certificate site >/dev/null
       k delete secret site-tls --ignore-not-found >/dev/null
-      note "The site now uses *.${wildcard}; its own certificate is saved in ${CERT_DIR}"
+      note "The site now uses *.${wildcard}; its own certificate is saved in ${CERT_DIR} and the namespace ${CERT_NAMESPACE}"
     fi
   elif [ -n "${DOMAIN}" ]; then
     wait_for "Let's Encrypt certificate for ${DOMAIN} (DNS-01, a few minutes the first time)" \
@@ -768,42 +768,68 @@ YAML
 # --- certificates kept across rebuilds --------------------------------------------------
 # Let's Encrypt issues at most 5 certificates per week for the same domain,
 # without exceptions. A rebuilt cluster or a removed namespace would order a
-# new one each time, so ./kate keeps a copy of every issued certificate on
-# this machine and restores it into a fresh namespace. cert-manager then sees
-# a matching, valid certificate (same domain, same issuer) and orders nothing.
+# new one each time, so ./kate keeps a copy of every issued certificate and
+# restores it into a fresh namespace. cert-manager then sees a matching, valid
+# certificate (same domain, same issuer) and orders nothing. Two copies:
+#  - on this machine (CERT_DIR): survives a rebuilt cluster
+#  - in the cluster (namespace CERT_NAMESPACE): reaches every machine that
+#    deploys, e.g. CI jobs, which start without the first
 CERT_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/typo3-kate/certificates"
+CERT_NAMESPACE=typo3-kate-certificates
 # cert_file <name> <issuer>: the copy of a site's certificate (<name> = its
 # domain) or of the wildcard one (<name> = wildcard.<domain>)
 cert_file() { echo "${CERT_DIR}/$1.$2.json"; }
+# cert_secret <name> <issuer>: the name of its copy in CERT_NAMESPACE
+cert_secret() { printf 'copy.%s.%s' "$1" "$2" | tr '[:upper:]' '[:lower:]'; }
 
 # save_certificate <namespace> <secret> <name>: copy the Secret (with the
-# private key, so only readable by you)
+# private key, so only readable by you), here and in the cluster
 save_certificate() {
-  local namespace="$1" secret="$2" name="$3" json issuer
+  local namespace="$1" secret="$2" name="$3" json issuer file
   json="$(kubectl -n "${namespace}" get secret "${secret}" -o json 2>/dev/null)" || return 0
   issuer="$(jq -r '.metadata.annotations["cert-manager.io/issuer-name"] // ""' <<<"${json}")"
   [ -n "${issuer}" ] || return 0
   mkdir -p "${CERT_DIR}"
   chmod 700 "${CERT_DIR}"
+  file="$(cert_file "${name}" "${issuer}")"
   (umask 077 && jq '{apiVersion, kind, type, data,
       metadata: {name: .metadata.name, labels: (.metadata.labels // {}),
         annotations: ((.metadata.annotations // {}) | with_entries(select(.key | startswith("cert-manager.io/"))))}}' \
-      <<<"${json}" > "$(cert_file "${name}" "${issuer}")")
+      <<<"${json}" > "${file}")
+  # The same JSON as data, so both copies restore the same way
+  kubectl create namespace "${CERT_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n "${CERT_NAMESPACE}" create secret generic "$(cert_secret "${name}" "${issuer}")" \
+      --from-file=copy.json="${file}" --dry-run=client -o json \
+    | jq '.metadata.labels["typo3-kate/certificate-copy"] = "true"' \
+    | kubectl apply -f - >/dev/null
 }
 
-# restore_certificate <namespace> <secret> <dns-name> <issuer> <name>: the
-# saved copy, if the namespace has no such Secret yet, the copy contains
-# exactly this DNS name and stays valid for 7 days. 0 = restored.
+# certificate_copies <name> <issuer>: the saved copies, newest source first:
+# the cluster's, then this machine's (a path per line)
+certificate_copies() {
+  local copy="${WORK_DIR}/copy.$1.$2.json"
+  if kubectl -n "${CERT_NAMESPACE}" get secret "$(cert_secret "$1" "$2")" -o json 2>/dev/null \
+      | jq -er '.data["copy.json"]' 2>/dev/null | base64 -d > "${copy}" 2>/dev/null && [ -s "${copy}" ]; then
+    echo "${copy}"
+  fi
+  [ ! -f "$(cert_file "$1" "$2")" ] || cert_file "$1" "$2"
+}
+
+# restore_certificate <namespace> <secret> <dns-name> <issuer> <name>: a saved
+# copy, if the namespace has no such Secret yet, the copy contains exactly
+# this DNS name and stays valid for 7 days. 0 = restored.
 restore_certificate() {
   local namespace="$1" secret="$2" dns_name="$3" issuer="$4" name="$5" file crt
-  file="$(cert_file "${name}" "${issuer}")"
-  [ -f "${file}" ] || return 1
   ! kubectl -n "${namespace}" get secret "${secret}" >/dev/null 2>&1 || return 1
-  crt="$(jq -r '.data["tls.crt"]' "${file}" | base64 -d)"
-  openssl x509 -noout -checkend 604800 <<<"${crt}" >/dev/null 2>&1 || return 1
-  openssl x509 -noout -text <<<"${crt}" | grep -o 'DNS:[^,]*' | sed 's/^DNS://' | grep -qxF -- "${dns_name}" || return 1
-  kubectl -n "${namespace}" apply -f "${file}" >/dev/null
-  note "Restored the saved certificate for ${dns_name} (valid until $(openssl x509 -noout -enddate <<<"${crt}" | cut -d= -f2)), nothing is ordered"
+  while IFS= read -r file; do
+    crt="$(jq -r '.data["tls.crt"]' "${file}" | base64 -d)"
+    openssl x509 -noout -checkend 604800 <<<"${crt}" >/dev/null 2>&1 || continue
+    openssl x509 -noout -text <<<"${crt}" | grep -o 'DNS:[^,]*' | sed 's/^DNS://' | grep -qxF -- "${dns_name}" || continue
+    kubectl -n "${namespace}" apply -f "${file}" >/dev/null
+    note "Restored the saved certificate for ${dns_name} (valid until $(openssl x509 -noout -enddate <<<"${crt}" | cut -d= -f2)), nothing is ordered"
+    return 0
+  done < <(certificate_copies "${name}" "${issuer}")
+  return 1
 }
 
 # --- wildcard certificate ----------------------------------------------------------------
@@ -1108,7 +1134,7 @@ cmd_certificates() {
     rows+=("${domain},${environment},${end},${days},${state}")
   done
   printf '%s\n' "${rows[@]}" | gum table --print --separator "," --columns "Domain,Environment,Valid until,Days left,State"
-  note "In ${CERT_DIR}"
+  note "In ${CERT_DIR}. The cluster has its own copies: kubectl -n ${CERT_NAMESPACE} get secrets"
 }
 
 # certificate_failed <namespace> <certificate> <dns-name> <where to switch>:
@@ -1730,7 +1756,7 @@ cmd_remove() {
   coredns_unset "${NAMESPACE}"
   if [ -n "${site_domain}" ] && kubectl -n "${NAMESPACE}" get secret site-tls >/dev/null 2>&1; then
     save_certificate "${NAMESPACE}" site-tls "${site_domain}"
-    note "Certificate for ${site_domain} kept in ${CERT_DIR}"
+    note "Certificate for ${site_domain} kept in ${CERT_DIR} and the namespace ${CERT_NAMESPACE}"
   fi
 
   wait_for "helm uninstall" sh -c "helm -n '${NAMESPACE}' uninstall '${RELEASE}' --wait 2>/dev/null || true"
