@@ -96,7 +96,8 @@ Requirements: a cluster from `infra/` (`tofu apply`), plus [`gum`](https://githu
 ./kate deploy               # asks which site (kate itself only by name), whether to build, then a summary to confirm
 ./kate deploy kate          # one site, no questions
 ./kate deploy --all         # every site in projects/ except kate, one after the other
-./kate deploy --site-dir    # the site in the current directory instead of projects/, named after it (CI); --site-dir=<path> for another folder
+kate deploy                 # in a site's own folder (it has a kate.yaml): that site, named after the folder (CI)
+./kate deploy --site-dir=<path>   # a site in another folder instead of projects/
 ./kate status               # every site: namespace, domain, release, certificate, pods
 ./kate password kate        # backend user and password (--copy: to the clipboard)
 ./kate logs kate frontend -f   # logs of a site's pods, prefixed with pod and container
