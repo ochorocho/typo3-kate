@@ -43,6 +43,15 @@ acme:
   #   environment: staging        # then production
   #   provider: cloudflare        # default: defaultProvider
 
+# Keep infra/'s OpenTofu state in a GitLab project instead of
+# infra/terraform.tfstate: shared, locked and versioned. Run ./kate state after
+# setting or changing it (needs glab, logged in to that GitLab). Anyone with the
+# Developer role there can read the state, and it holds the cluster's secrets:
+# use a private project.
+# state:
+#   gitlab: https://gitlab.com/<group>/<project>
+#   name: kate                  # the state's name in that project (default kate)
+
 # More public keys for "ssh ubuntu@<node>", e.g. from your laptop (the
 # contents of ~/.ssh/id_ed25519.pub). The key of the machine running tofu
 # (ssh_public_key_path) is always installed; this list comes on top and can

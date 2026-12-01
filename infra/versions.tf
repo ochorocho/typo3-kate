@@ -1,5 +1,7 @@
 terraform {
   required_version = ">= 1.8.0"
+  # The state: infra/terraform.tfstate, or a GitLab project with state.gitlab
+  # in ../kate-global.yaml (./kate state writes backend.tf for it).
 
   required_providers {
     # 0.8.x is the classic schema (libvirt_domain/libvirt_volume/libvirt_cloudinit_disk).

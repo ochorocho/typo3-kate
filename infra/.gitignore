@@ -6,3 +6,5 @@ apply.log
 cluster-ca.crt
 .manifests/
 .env
+# ./kate state: the GitLab backend from state.gitlab in kate-global.yaml
+backend.tf

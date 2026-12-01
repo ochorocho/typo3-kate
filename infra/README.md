@@ -42,6 +42,8 @@ tofu init
 tofu apply -var-file=macos.tfvars -parallelism=1   # or: -var-file=odroid.tfvars
 ```
 
+The state is kept in `terraform.tfstate` here (git-ignored, it holds the cluster's secrets). To keep it in a GitLab project instead, set `state.gitlab` in `../kate-global.yaml` and run `../kate state` instead of `tofu init`. That command needs `glab`, logged in to that GitLab, and offers to copy an existing local state over. Use a private project, because everyone with the Developer role there can read the state.
+
 On macOS keep `-parallelism=1`: Homebrew's libvirtd (12.9) crashes when several VMs are created at the same time.
 
 The first run downloads the Ubuntu image and waits for the cluster (about 5-10 min). After that:

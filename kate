@@ -24,6 +24,7 @@
 #   ./kate values <site-url> [--hostname <domain>] [--node-ips]       (CI)
 #   ./kate manifests [--hostname <domain> --issuer <issuer>] [--node-ips]  (CI)
 #   ./kate autocomplete [bash|zsh] [--print]   tab completion for your shell
+#   ./kate state                               infra/'s state in GitLab (state.gitlab)
 #
 # Settings: projects/<site>/kate.yaml (domain, acme.environment, namespace,
 #           nodeIPs, solr:, keycloak:, helm:), ./kate-global.yaml (git-ignored, cluster-wide)
@@ -2086,7 +2087,7 @@ _kate() {
     [ "${site}" = kate ] || deployable="${deployable} ${site}"
   done
   if [ "${COMP_CWORD}" -eq 1 ]; then
-    words="deploy new status logs password garage solr certificates reprocess composer dns remove values manifests autocomplete help"
+    words="deploy new status logs password garage solr certificates reprocess composer dns remove values manifests state autocomplete help"
   else
     case "${cmd}:${prev}" in
       new:--acme) words="staging production" ;;
@@ -2150,6 +2151,7 @@ _kate() {
       'remove:remove a site from the cluster'
       'values:Helm values of a site (CI)'
       'manifests:Gateway, certificate and media route of a site (CI)'
+      'state:keep the OpenTofu state in GitLab (state.gitlab)'
       'autocomplete:install this tab completion'
       'help:usage'
     )
@@ -2228,14 +2230,41 @@ cmd_autocomplete() {
   [ "${shell}" = zsh ] || note "macOS: bash login shells read ~/.bash_profile; source ~/.bashrc from there if needed"
 }
 
+# state: infra/'s OpenTofu state in the GitLab project state.gitlab of
+# ./kate-global.yaml. Writes infra/backend.tf (git-ignored) and runs
+# glab opentofu init, which offers to copy an existing local state over.
+cmd_state() {
+  [ $# -eq 0 ] || fail "Usage: ./kate state"
+  need glab tofu yq
+  [ -f "${KATE_FILE}" ] || fail "no ${KATE_FILE}: set state.gitlab there (see kate-global.example.yaml)"
+  local url name host
+  url="$(yq -r '.state.gitlab // ""' "${KATE_FILE}")"
+  name="$(yq -r '.state.name // ""' "${KATE_FILE}")"
+  name="${name:-kate}"
+  [[ "${url}" == https://*/*/* ]] \
+    || fail "state.gitlab in ${KATE_FILE} must be the project's URL, e.g. https://gitlab.com/<group>/<project> (is: ${url:-unset})"
+  host="${url#https://}"
+  host="${host%%/*}"
+  glab auth status --hostname "${host}" >/dev/null 2>&1 \
+    || fail "glab is not logged in to ${host}: glab auth login --hostname ${host}"
+  cat > "${ROOT}/infra/backend.tf" <<'TF'
+# Written by ./kate state for state.gitlab in ../kate-global.yaml (git-ignored)
+terraform {
+  backend "http" {}
+}
+TF
+  step "infra/'s state: ${name} in ${url}"
+  glab opentofu init "${name}" -R "${url}" -d "${ROOT}/infra" -- -migrate-state
+}
+
 # --- main ------------------------------------------------------------------------------
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 
 command="${1:-}"
 [ $# -eq 0 ] || shift
 if [ -z "${command}" ]; then
   interactive || { usage; exit 1; }
-  command="$(gum choose --header "typo3-kate" deploy new status logs password garage solr certificates reprocess dns remove autocomplete help)"
+  command="$(gum choose --header "typo3-kate" deploy new status logs password garage solr certificates reprocess dns remove state autocomplete help)"
 fi
 case "${command}" in
   deploy) cmd_deploy "$@" ;;
@@ -2254,6 +2283,7 @@ case "${command}" in
   manifests) cmd_manifests "$@" ;;
   __wait-certificate) cmd_wait_certificate "$@" ;;   # internal, run under a spinner
   autocomplete) cmd_autocomplete "$@" ;;
+  state) cmd_state "$@" ;;
   help | -h | --help) usage ;;
   *) usage; exit 1 ;;
 esac
