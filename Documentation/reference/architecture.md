@@ -97,7 +97,7 @@ browser ──:80───▶ public-gateway http ─▶ redirect to https
 | Certificate `wildcard` (Secret `wildcard-tls`), ReferenceGrant `site-<namespace>` per site | `gateway-system` | `./kate deploy`, with `acme.wildcard` |
 | Gateway `site`, Certificate `site` (Secret `site-tls`) | the site's | `./kate manifests`, only with a `domain` |
 | HTTPRoute `media` | the site's | `./kate manifests` |
-| HTTPRoute `typo3` | the site's | the chart; `parentRefs`, `hostnames` from `./kate values` |
+| HTTPRoute `typo3` | the site's | the chart; `parentRefs`, `hostnames` from `./kate values`. With `keycloak.enabled` also `/auth` → Keycloak |
 
 A site with a domain attaches its routes to its Gateway `site` with that hostname. The node-IP site (`nodeIPs: true`, or no domain) also attaches to `public-gateway`, without a hostname. Its namespace carries the label `gateway-access: public`, and only one site may have it. Each namespace records its site in the annotations `typo3-kate/project` and `typo3-kate/domain`, which `./kate deploy` checks before it deploys.
 

@@ -64,6 +64,11 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{/* Keycloak: public base URL without a trailing slash */}}
+{{- define "typo3.keycloakPublicUrl" -}}
+{{- trimSuffix "/" (required "keycloak.publicUrl is required, e.g. https://www.example.com/auth" .Values.keycloak.publicUrl) -}}
+{{- end -}}
+
 {{- define "typo3.image" -}}
 {{- if .Values.image.digest -}}
 {{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
@@ -123,6 +128,28 @@ app.kubernetes.io/component: {{ .component }}
   value: {{ printf "http://%s-imgproxy:%v" (include "typo3.fullname" .) .Values.service.port | quote }}
 - name: TYPO3_IMGPROXY_SOURCE_URL
   value: {{ required "imgproxy.sourceUrl is required, e.g. https://www.example.com" .Values.imgproxy.sourceUrl | quote }}
+{{- end }}
+{{- if .Values.solr.enabled }}
+- name: TYPO3_SOLR_HOST
+  value: {{ printf "%s-solr" (include "typo3.fullname" .) | quote }}
+- name: TYPO3_SOLR_PORT
+  value: {{ .Values.solr.port | quote }}
+- name: TYPO3_SOLR_SCHEME
+  value: "http"
+- name: TYPO3_SOLR_PATH
+  value: "/"
+{{- end }}
+{{- if .Values.keycloak.enabled }}
+- name: KEYCLOAK_URL
+  value: {{ include "typo3.keycloakPublicUrl" . | quote }}
+- name: KEYCLOAK_INTERNAL_URL
+  value: {{ printf "http://%s-keycloak:%v%s" (include "typo3.fullname" .) .Values.keycloak.port .Values.keycloak.path | quote }}
+{{- with .Values.keycloak.realm }}
+- name: KEYCLOAK_REALM
+  value: {{ . | quote }}
+- name: KEYCLOAK_ISSUER
+  value: {{ printf "%s/realms/%s" (include "typo3.keycloakPublicUrl" $) . | quote }}
+{{- end }}
 {{- end }}
 {{- range $key, $value := .Values.typo3.extraEnv }}
 - name: {{ $key }}

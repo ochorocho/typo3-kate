@@ -1,0 +1,153 @@
+{{- if .Values.keycloak.enabled }}
+{{- $cfg := .Values.keycloak }}
+{{- $secret := required "keycloak.existingSecret is required (keys db-password, admin-username, admin-password)" $cfg.existingSecret }}
+# Keycloak in production mode behind the gateway: TLS ends there, Keycloak
+# speaks HTTP and trusts X-Forwarded-*. KC_HOSTNAME pins the public URL for
+# browsers and the token issuer; with the dynamic backchannel, calls to the
+# internal Service URL get internal token/userinfo endpoints.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "typo3.fullname" . }}-keycloak
+  labels:
+    {{- include "typo3.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+spec:
+  replicas: 1
+  # Never two versions at once: each migrates the database on start
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "typo3.selectorLabels" (dict "ctx" . "component" "keycloak") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "typo3.selectorLabels" (dict "ctx" . "component" "keycloak") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "typo3.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: keycloak
+          image: "{{ $cfg.image.repository }}:{{ $cfg.image.tag }}"
+          imagePullPolicy: {{ $cfg.image.pullPolicy }}
+          args:
+            - start
+            {{- if $cfg.importConfigMap }}
+            - --import-realm
+            {{- end }}
+          env:
+            - name: KC_HOSTNAME
+              value: {{ include "typo3.keycloakPublicUrl" . | quote }}
+            - name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC
+              value: "true"
+            - name: KC_HTTP_RELATIVE_PATH
+              value: {{ $cfg.path | quote }}
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_HTTP_PORT
+              value: {{ $cfg.port | quote }}
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            - name: KC_DB
+              value: mariadb
+            - name: KC_DB_URL_HOST
+              value: {{ default .Values.database.host $cfg.database.host | quote }}
+            - name: KC_DB_URL_PORT
+              value: {{ $cfg.database.port | quote }}
+            - name: KC_DB_URL_DATABASE
+              value: {{ $cfg.database.name | quote }}
+            - name: KC_DB_USERNAME
+              value: {{ $cfg.database.user | quote }}
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: db-password
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: admin-username
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: admin-password
+            {{- range $key, $value := $cfg.extraEnv }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $cfg.port }}
+              protocol: TCP
+            - name: management
+              containerPort: 9000
+              protocol: TCP
+          # Health on the management port, under the relative path
+          # The first start builds Keycloak and creates the schema: give it time
+          startupProbe:
+            httpGet:
+              path: {{ printf "%s/health/started" (trimSuffix "/" $cfg.path) }}
+              port: management
+            periodSeconds: 10
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: {{ printf "%s/health/ready" (trimSuffix "/" $cfg.path) }}
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: {{ printf "%s/health/live" (trimSuffix "/" $cfg.path) }}
+              port: management
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml $cfg.resources | nindent 12 }}
+          # Like securityContext, but a writable root filesystem: "start"
+          # rebuilds Keycloak into /opt/keycloak when its build options change
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+          {{- if $cfg.importConfigMap }}
+          volumeMounts:
+            - name: import
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+          {{- end }}
+      {{- if $cfg.importConfigMap }}
+      volumes:
+        - name: import
+          configMap:
+            name: {{ $cfg.importConfigMap }}
+            optional: true
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "typo3.fullname" . }}-keycloak
+  labels:
+    {{- include "typo3.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ $cfg.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "typo3.selectorLabels" (dict "ctx" . "component" "keycloak") | nindent 4 }}
+{{- end }}

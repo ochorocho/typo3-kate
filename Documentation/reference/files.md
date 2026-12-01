@@ -65,9 +65,10 @@ kate                           the one script (needs gum): deploy, new, status, 
                                Certificate and /media/ route) for CI. Asks for what is
                                missing, nothing with every argument given
 k8s/                           everything that runs on the cluster
-├── charts/typo3/              Helm chart (unchanged from upstream)
+├── charts/typo3/              Helm chart (from upstream; added: imgproxy, Solr, Keycloak)
 ├── values/cluster.yaml        values for this cluster
 ├── platform/                  MariaDB, Valkey, Garage (S3), RWX volumes, per site namespace
+│   └── optional/keycloak.yaml Keycloak's database in the site's MariaDB (keycloak.enabled only)
 └── bootstrap.sql              first pages for an empty database
 kate-global.example.yaml       template for kate-global.yaml (git-ignored): ACME token, SSH keys, helm: for every site
 LICENSE-typo3-k8s-starter      MIT license of the upstream project

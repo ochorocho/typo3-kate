@@ -38,6 +38,16 @@ spec:
         - name: {{ include "typo3.fullname" . }}-mercure
           port: {{ .Values.service.port }}
     {{- end }}
+    {{- if .Values.keycloak.enabled }}
+    # Logins -> Keycloak. Matched per path element: /auth and /auth/… only, not /authors
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ .Values.keycloak.path }}
+      backendRefs:
+        - name: {{ include "typo3.fullname" . }}-keycloak
+          port: {{ .Values.keycloak.port }}
+    {{- end }}
     # Everybody else -> frontend Deployment
     - matches:
         - path:
