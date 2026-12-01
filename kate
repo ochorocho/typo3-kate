@@ -543,7 +543,11 @@ cmd_deploy() {
       --exclude=./vendor --exclude=./public --exclude=./var --exclude=./config/system/settings.php \
       -cf - . | tar -C "${WORK_DIR}/site" -xf -
     meta="${WORK_DIR}/build-meta.json"
-    docker buildx build --builder "${BUILDER}" --platform "linux/${arch}" \
+    # Logins for private Composer repositories, as a build secret (never in a layer)
+    local secret=()
+    (umask 077; composer_auth > "${WORK_DIR}/composer-auth.json")
+    [ ! -s "${WORK_DIR}/composer-auth.json" ] || secret=(--secret "id=composer_auth,src=${WORK_DIR}/composer-auth.json")
+    docker buildx build --builder "${BUILDER}" --platform "linux/${arch}" ${secret[@]+"${secret[@]}"} \
       -f "${ROOT}/docker/Dockerfile" --build-context site="${WORK_DIR}/site" --build-arg PROJECT="${PROJECT}" \
       --build-arg PHP_VERSION="${PHP_VERSION}" --build-arg BASE_IMAGE="${BASE_IMAGE}" \
       --build-arg BASE_VARIANT="$([ "${IMGPROXY}" = true ] && echo -imgproxy || true)" -t "${image}:${tag}" \
@@ -1787,6 +1791,17 @@ cmd_solr() {
   k port-forward --address "${address}" "svc/${RELEASE}-solr" "${port}:8983" >/dev/null
 }
 
+# composer_auth: logins for private Composer repositories, as JSON: COMPOSER_AUTH
+# (e.g. a CI variable), else this machine's auth.json; empty when there is none
+composer_auth() {
+  local file
+  if [ -n "${COMPOSER_AUTH:-}" ]; then printf '%s' "${COMPOSER_AUTH}"; return; fi
+  for file in "${COMPOSER_HOME:-${HOME}/.composer}/auth.json" "${HOME}/.config/composer/auth.json"; do
+    [ -f "${file}" ] && { cat "${file}"; return; }
+  done
+  return 0
+}
+
 # --- composer: for a site, with its own PHP ------------------------------------------------
 # Runs composer in projects/<site>/ inside the site's base image (its php: and
 # imgproxy variant), so PHP and extensions match the production image and the
@@ -1811,12 +1826,9 @@ cmd_composer() {
     || { rm -rf "${context}"; fail "no composer image on ${base}: is it pulled or reachable?"; }
   rm -rf "${context}"
 
-  local cache="${COMPOSER_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/composer}" auth="" file
+  local cache="${COMPOSER_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/composer}" auth
   mkdir -p "${cache}"
-  # Logins for private repositories, from this machine's composer
-  for file in "${COMPOSER_HOME:-${HOME}/.composer}/auth.json" "${HOME}/.config/composer/auth.json"; do
-    [ -f "${file}" ] && { auth="$(cat "${file}")"; break; }
-  done
+  auth="$(composer_auth)"
   local tty=()
   [ ! -t 0 ] || [ ! -t 1 ] || tty=(-t)
   note "composer $* in projects/${PROJECT} (PHP ${PHP_VERSION})"

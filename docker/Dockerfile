@@ -57,7 +57,10 @@ RUN test -n "${PROJECT}" && test -f composer.json \
        fi
 # Copies instead of symlinks, so vendor/ works without /src/packages
 ENV COMPOSER_MIRROR_PATH_REPOS=1
-RUN composer install --no-dev --no-interaction --no-progress --no-scripts --prefer-dist --no-autoloader
+# Logins for private repositories: ./kate passes COMPOSER_AUTH or auth.json as a secret
+RUN --mount=type=secret,id=composer_auth,required=false \
+    COMPOSER_AUTH="$(cat /run/secrets/composer_auth 2>/dev/null)" \
+    composer install --no-dev --no-interaction --no-progress --no-scripts --prefer-dist --no-autoloader
 
 # Shared by all projects: the cluster glue in config/system and the settings.
 # A site's own additional.php stays and requires kubernetes.php at its end.

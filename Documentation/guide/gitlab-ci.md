@@ -31,6 +31,7 @@ Set them under **Settings → CI/CD → Variables**. Mark the secret ones *Maske
 | `KUBECONFIG` | File | `infra/kubeconfig` from `tofu apply` |
 | `REGISTRY` | Variable | `<master-ip>:30500`, the cluster registry (`tofu output -raw registry`). When it is set, the job doesn't need tofu or infra/'s state |
 | `KATE_CONFIG` | File | optional: `kate-global.yaml` with the DNS provider tokens. Needed for a site with its own certificate. Without it, a site under the cluster's wildcard certificate uses that one. Any path works, e.g. `ci/kate-global.yaml` for a file in the repository without secrets |
+| `COMPOSER_AUTH` | Variable (masked) | optional: logins for private Composer repositories, the content of an `auth.json` (e.g. `{"http-basic":{"example.com":{"username":"…","password":"…"}}}`). The image build gets it as a BuildKit secret, so it is in no image layer |
 | `IMAGE_TAG` | Variable | optional: the image tag. Default: the site repository's commit. The release always uses the digest |
 
 The runner has to reach the master on port 6443 (Kubernetes API) and 30500 (registry, plain HTTP). If it can't reach the API, `./kate` tries an SSH tunnel as `ubuntu@<master-ip>`. That only works with a key the nodes accept (`ssh.authorizedKeys` in `kate-global.yaml`) and a running ssh-agent in the job.
@@ -244,7 +245,7 @@ A job's own `before_script:` replaces the one from `.kate`, so it has to repeat 
   - **The same site deployed from CI and from your machine with different settings.** Without `KATE_CONFIG`, a CI deploy uses the wildcard certificate that is already in the cluster (`gateway-system/wildcard`), like a deploy with `acme.wildcard`. With a `kate-global.yaml` that has no `acme.wildcard`, the site gets a certificate of its own. The next deploy with the wildcard removes it again, and so on. Give CI the same `kate-global.yaml` as your machine, or none.
   - **A site name that changes between jobs.** The name is the checkout folder's, and some executors use a different folder per job. A new name means a new namespace, and so a new, empty database. The certificate comes back from the cluster's copy. Pass the name: `kate deploy $CI_PROJECT_NAME --site-dir`, or set `namespace:` in the site's `kate.yaml`.
 - **Interactive questions:** the job has no terminal, so `./kate` asks nothing. A missing value stops it with a message instead.
-- **Composer:** the image build runs `composer install` from `composer.lock` and passes no `auth.json`, so packages from private repositories don't install.
+- **Composer:** the image build runs `composer install` from `composer.lock`. Packages from private repositories need the `COMPOSER_AUTH` variable; a job has no `auth.json`. Jobs of your own that run Composer (e.g. for assets) read the same variable.
 
 ## The image
 
