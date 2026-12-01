@@ -544,10 +544,10 @@ cmd_deploy() {
       -cf - . | tar -C "${WORK_DIR}/site" -xf -
     meta="${WORK_DIR}/build-meta.json"
     # Logins for private Composer repositories, as a build secret (never in a layer)
-    local secret=()
+    local build_secret=()
     (umask 077; composer_auth > "${WORK_DIR}/composer-auth.json")
-    [ ! -s "${WORK_DIR}/composer-auth.json" ] || secret=(--secret "id=composer_auth,src=${WORK_DIR}/composer-auth.json")
-    docker buildx build --builder "${BUILDER}" --platform "linux/${arch}" ${secret[@]+"${secret[@]}"} \
+    [ ! -s "${WORK_DIR}/composer-auth.json" ] || build_secret=(--secret "id=composer_auth,src=${WORK_DIR}/composer-auth.json")
+    docker buildx build --builder "${BUILDER}" --platform "linux/${arch}" ${build_secret[@]+"${build_secret[@]}"} \
       -f "${ROOT}/docker/Dockerfile" --build-context site="${WORK_DIR}/site" --build-arg PROJECT="${PROJECT}" \
       --build-arg PHP_VERSION="${PHP_VERSION}" --build-arg BASE_IMAGE="${BASE_IMAGE}" \
       --build-arg BASE_VARIANT="$([ "${IMGPROXY}" = true ] && echo -imgproxy || true)" -t "${image}:${tag}" \
