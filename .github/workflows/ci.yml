@@ -13,7 +13,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
         with:
           php-version: "8.5"
@@ -36,7 +36,7 @@ jobs:
           echo "d842e06d93dbed90af48cb8dd10698db6f22e331fc40346bb37bbc753109edc2  ${archive}" | sha256sum -c -
           tar xzf "${archive}"
           sudo install "gum_${version}_Linux_x86_64/gum" /usr/local/bin/gum
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Helm chart
         # The same values as ./kate deploy, for every project: cluster.yaml,
         # the template's cluster-wide helm:, the site's URLs and routes, then
@@ -83,8 +83,8 @@ jobs:
       run:
         working-directory: infra
     steps:
-      - uses: actions/checkout@v4
-      - uses: opentofu/setup-opentofu@v1
+      - uses: actions/checkout@v7
+      - uses: opentofu/setup-opentofu@v2
       - name: Format
         run: tofu fmt -check -recursive -diff
       - name: Validate
@@ -107,7 +107,7 @@ jobs:
     env:
       BASE: typo3-kate-base:${{ matrix.php }}${{ matrix.variant.suffix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build the base image
         run: |
           docker build -f docker/base.Dockerfile --build-arg PHP_VERSION=${{ matrix.php }} \
