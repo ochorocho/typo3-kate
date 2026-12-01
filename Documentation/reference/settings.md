@@ -108,6 +108,12 @@ This applies to every `./kate` command that reads the site (`deploy`, `status`, 
 | `namespace` | the folder name | Kubernetes namespace. `projects/kate` keeps `typo3` from before `projects/` existed |
 | `nodeIPs` | `false` | also answer on `https://<node-ip>/` with the cluster CA. One site only; always `true` without a domain |
 | `imgproxy.enabled` | `false` | process images with [imgproxy](../guide/typo3#images-imagemagick-or-imgproxy) instead of ImageMagick. Needs a `domain` and `ochorocho/kate-imgproxy` in the site's `composer.json` |
+| `solr.enabled` | `false` | run [Solr](../guide/services#solr) for the site. Needs the cores file and EXT:solr in the image |
+| `solr.config` | `.ddev/typo3-solr/config.yaml` | the cores file (format of ddev-typo3-solr), relative to the site |
+| `solr.version` | `9.10` | the `solr` image tag; it must fit the site's EXT:solr (13.x: `9.10`, 14.x: `10.0`) |
+| `keycloak.enabled` | `false` | run [Keycloak](../guide/services#keycloak) under `https://<domain>/auth/`. Needs a `domain` |
+| `keycloak.import` | `.ddev/keycloak/import` | folder with realm files (`*.json`) to import, relative to the site |
+| `keycloak.realm` | none | the realm TYPO3 logs in with: sets `KEYCLOAK_REALM` and `KEYCLOAK_ISSUER` |
 | `garage.ui` | `false` | Garage's [web admin](../guide/typo3#garage-ui) and admin API (port 3903), opened with `./kate garage <site>`. With `false`, Garage doesn't listen on the admin port at all; switching restarts Garage |
 | `php` | `8.5` | PHP version: `8.5` or `8.4`, the versions with a prebuilt base image. The site's composer packages must allow it (TYPO3 v15 needs 8.5) |
 | `admin.username` | `admin` | backend user the first install creates (letters, digits, `. _ @ -`). Changing it later has no effect on an installed site |
@@ -130,6 +136,12 @@ imgproxy:
   enabled: true                     # composer require ochorocho/kate-imgproxy:@dev
 garage:
   ui: true                          # ./kate garage shop
+solr:
+  enabled: true                     # cores from .ddev/typo3-solr/config.yaml
+  version: "9.10"                   # EXT:solr 13
+keycloak:
+  enabled: true                     # https://shop.example.com/auth/
+  realm: shop
 admin:
   username: jochen
   email: jochen@example.com

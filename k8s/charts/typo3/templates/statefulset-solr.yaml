@@ -1,0 +1,118 @@
+{{- if .Values.solr.enabled }}
+{{- $cfg := .Values.solr }}
+# Solr in standalone mode. /var/solr (solr.xml, configsets, cores, indexes,
+# logs) is the volume; the image's start script puts a stock solr.xml there
+# when it is empty. EXT:solr's files and the cores come from the deploy.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "typo3.fullname" . }}-solr
+  labels:
+    {{- include "typo3.labels" . | nindent 4 }}
+    app.kubernetes.io/component: solr
+spec:
+  serviceName: {{ include "typo3.fullname" . }}-solr
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "typo3.selectorLabels" (dict "ctx" . "component" "solr") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "typo3.selectorLabels" (dict "ctx" . "component" "solr") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        # The image's user
+        runAsNonRoot: true
+        runAsUser: 8983
+        runAsGroup: 8983
+        fsGroup: 8983
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: solr
+          image: "{{ $cfg.image.repository }}:{{ $cfg.image.tag }}"
+          imagePullPolicy: {{ $cfg.image.pullPolicy }}
+          # Solr 10 defaults to SolrCloud: stay standalone (ddev-typo3-solr does the same)
+          command: ["solr-foreground", "--user-managed"]
+          env:
+            - name: SOLR_HEAP
+              value: {{ $cfg.heap | quote }}
+            - name: SOLR_ENABLE_REMOTE_STREAMING
+              value: "true"
+            - name: SOLR_ENABLE_STREAM_BODY
+              value: "true"
+            {{- range $key, $value := $cfg.extraEnv }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+          ports:
+            - name: solr
+              containerPort: {{ $cfg.port }}
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /solr/admin/info/system
+              port: solr
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /solr/admin/info/system
+              port: solr
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /solr/admin/info/system
+              port: solr
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml $cfg.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/solr
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+  # Kept when the StatefulSet goes (solr.enabled: false): on again, the index is still there
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "typo3.selectorLabels" (dict "ctx" . "component" "solr") | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $cfg.storage.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $cfg.storage.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "typo3.fullname" . }}-solr
+  labels:
+    {{- include "typo3.labels" . | nindent 4 }}
+    app.kubernetes.io/component: solr
+spec:
+  type: ClusterIP
+  ports:
+    - name: solr
+      port: {{ $cfg.port }}
+      targetPort: solr
+      protocol: TCP
+  selector:
+    {{- include "typo3.selectorLabels" (dict "ctx" . "component" "solr") | nindent 4 }}
+{{- end }}

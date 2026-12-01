@@ -29,6 +29,7 @@ export default withMermaid(defineConfig({
           { text: 'Raspberry Pi 5 host', link: '/guide/raspberry-pi5' },
           { text: 'Dashboard & kubectl', link: '/guide/dashboard' },
           { text: 'TYPO3 on the cluster', link: '/guide/typo3' },
+          { text: 'Optional services: Solr & Keycloak', link: '/guide/services' },
           { text: "Public domain & Let's Encrypt", link: '/guide/public-access' },
           { text: 'Day-to-day operations', link: '/guide/operations' },
           { text: 'Deploy from GitLab CI', link: '/guide/gitlab-ci' },

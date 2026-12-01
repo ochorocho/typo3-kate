@@ -64,6 +64,11 @@ jobs:
           ./kate values https://img.example.com --hostname img.example.com > site-imgproxy.yaml
           helm template typo3 k8s/charts/typo3 -n img -f k8s/values/cluster.yaml -f site-imgproxy.yaml \
             --set image.repository=ci/img --set image.tag=ci --set imgproxy.enabled=true > rendered-imgproxy.yaml
+          # a site with Solr and Keycloak: StatefulSet, Deployment, /auth route, NetworkPolicies
+          services=(-f k8s/values/cluster.yaml -f site-imgproxy.yaml --set image.repository=ci/svc --set image.tag=ci
+                    --set solr.enabled=true --set keycloak.enabled=true --set keycloak.realm=demo)
+          helm lint k8s/charts/typo3 "${services[@]}"
+          helm template typo3 k8s/charts/typo3 -n svc "${services[@]}" > rendered-services.yaml
           # a site under acme.wildcard: its Gateway uses the shared certificate
           ./kate manifests --hostname shop.example.com --certificate-ref gateway-system/wildcard-tls > rendered-wildcard-routing.yaml
       - name: Kubernetes schemas

@@ -13,8 +13,9 @@
 #              [--namespace <ns>] [--php 8.5|8.4] [--node-ips] [--garage-ui] [--from <site>]
 #   ./kate status
 #   ./kate remove [<site>] [--yes] [--delete-volumes]
-#   ./kate password [<site>] [--copy]          backend login of a site
+#   ./kate password [<site>] [--copy] [--keycloak]  backend (or Keycloak admin) login
 #   ./kate garage [<site>] [--address <ip>] [--port <n>] [--copy]  Garage's web admin
+#   ./kate solr [<site>] [--address <ip>] [--port <n>]  Solr's admin UI
 #   ./kate logs [<site>] [<component>] [-f] [--since 1h] [--tail 100]
 #   ./kate certificates                        the saved certificate copies
 #   ./kate reprocess [<site>]                  make every processed image again
@@ -25,7 +26,7 @@
 #   ./kate autocomplete [bash|zsh] [--print]   tab completion for your shell
 #
 # Settings: projects/<site>/kate.yaml (domain, acme.environment, namespace,
-#           nodeIPs, helm:), ./kate-global.yaml (git-ignored, cluster-wide)
+#           nodeIPs, solr:, keycloak:, helm:), ./kate-global.yaml (git-ignored, cluster-wide)
 # Env:      KUBECONFIG (default infra/kubeconfig), REGISTRY (default: tofu
 #           output; when set, tofu is not needed), RELEASE (typo3),
 #           IMAGE_TAG (default: the site's git commit or the time),
@@ -146,6 +147,68 @@ load_project() {
   GARAGE_UI="$(setting '.garage.ui // false' false)"
   [[ "${GARAGE_UI}" == true || "${GARAGE_UI}" == false ]] \
     || fail "garage.ui in ${SITE_FILE} must be true or false"
+  # Solr, cores from the site's ddev-typo3-solr file (relative to the site)
+  SOLR="$(setting '.solr.enabled // false' false)"
+  [[ "${SOLR}" == true || "${SOLR}" == false ]] \
+    || fail "solr.enabled in ${SITE_FILE} must be true or false"
+  SOLR_CONFIG="$(setting '.solr.config // ".ddev/typo3-solr/config.yaml"' .ddev/typo3-solr/config.yaml)"
+  # The Solr image tag: it must fit the site's EXT:solr (13.x: 9.x, 14.x: 10.x)
+  SOLR_VERSION="$(setting '.solr.version // ""' "")"
+  [ -z "${SOLR_VERSION}" ] || [[ "${SOLR_VERSION}" =~ ^[0-9][A-Za-z0-9._-]*$ ]] \
+    || fail "solr.version in ${SITE_FILE}: a tag of the solr image, e.g. \"9.10\""
+  # Keycloak under https://<domain>/auth/, realms from the site's ddev-keycloak folder
+  KEYCLOAK="$(setting '.keycloak.enabled // false' false)"
+  [[ "${KEYCLOAK}" == true || "${KEYCLOAK}" == false ]] \
+    || fail "keycloak.enabled in ${SITE_FILE} must be true or false"
+  KEYCLOAK_IMPORT="$(setting '.keycloak.import // ".ddev/keycloak/import"' .ddev/keycloak/import)"
+  KEYCLOAK_REALM="$(setting '.keycloak.realm // ""' "")"
+  [ -z "${KEYCLOAK_REALM}" ] || [[ "${KEYCLOAK_REALM}" =~ ^[A-Za-z0-9._-]+$ ]] \
+    || fail "keycloak.realm in ${SITE_FILE}: letters, digits and . _ - only"
+}
+
+# solr_check: the cores file (format of ddev/ddev-typo3-solr) is there and
+# sane. SOLR_SPEC: its contents as JSON. Paths are relative to the site, which
+# is /app in the image; whether they exist there shows at the sync.
+SOLR_SPEC=""
+solr_check() {
+  [ "${SOLR}" = true ] || return 0
+  local file="${PROJECT_DIR}/${SOLR_CONFIG}" problems
+  [ -f "${file}" ] \
+    || fail "solr.enabled needs the cores file ${SOLR_CONFIG} in the site (ddev-typo3-solr's .ddev/typo3-solr/config.yaml, or solr.config in ${SITE_FILE})"
+  SOLR_SPEC="$(yq -o json -I0 '.' "${file}" 2>/dev/null)" || fail "${SOLR_CONFIG} is not valid YAML"
+  problems="$(jq -r '
+    def path_ok: type == "string" and test("^[A-Za-z0-9._/-]+$") and (test("^/") | not) and (split("/") | index("..") | not);
+    def name_ok: type == "string" and test("^[A-Za-z0-9_-]+$");
+    (if (.config | path_ok) then empty else "config: a relative path to solr.xml" end),
+    (if (.typo3lib | path_ok) then empty else "typo3lib: a relative path to the typo3lib folder" end),
+    (if ((.configsets | type) == "array" and (.configsets | length) > 0) then empty else "configsets: at least one" end),
+    (.configsets // [] | .[] |
+      (if (.name | name_ok) then empty else "configset name \(.name): letters, digits, _ and - only" end),
+      (if (.path | path_ok) then empty else "configset \(.name): path must be relative" end),
+      (.cores // [] | .[] |
+        (if (.name | name_ok) then empty else "core name \(.name): letters, digits, _ and - only" end),
+        (if (.schema | type) == "string" and (.schema | test("^[A-Za-z0-9_./-]+\\.xml$")) and (.schema | split("/") | index("..") | not)
+         then empty else "core \(.name): schema must be a relative .xml path" end))),
+    ([.configsets // [] | .[].cores // [] | .[].name] | group_by(.) | .[] | select(length > 1) | "core \(.[0]) is defined twice"),
+    (if ([.configsets // [] | .[].cores // [] | .[]] | length) > 0 then empty else "no cores" end)
+  ' <<<"${SOLR_SPEC}")"
+  [ -z "${problems}" ] || fail "${SOLR_CONFIG}: $(paste -sd ';' - <<<"${problems}" | sed 's/;/; /g')"
+}
+
+# keycloak_check: Keycloak needs the site's domain (it lives under /auth/
+# there); realm files to import must be JSON and fit into one ConfigMap
+keycloak_check() {
+  [ "${KEYCLOAK}" = true ] || return 0
+  [ -n "${DOMAIN}" ] || fail "keycloak.enabled needs a domain in ${SITE_FILE}: Keycloak answers on https://<domain>/auth/"
+  local dir="${PROJECT_DIR}/${KEYCLOAK_IMPORT}" f size=0
+  [ -d "${dir}" ] || return 0
+  for f in "${dir}"/*.json; do
+    [ -f "${f}" ] || continue
+    jq empty "${f}" 2>/dev/null || fail "${KEYCLOAK_IMPORT}/$(basename "${f}") is not valid JSON"
+    size=$((size + $(wc -c <"${f}")))
+  done
+  [ "${size}" -le 921600 ] \
+    || fail "the realm files in ${KEYCLOAK_IMPORT} are $((size / 1024)) KiB: at most 900 KiB fit into the ConfigMap"
 }
 
 # imgproxy_check: a site with imgproxy needs a domain (imgproxy fetches
@@ -239,6 +302,7 @@ cmd_values() {
     .typo3.extraEnv.TYPO3_S3_PUBLIC_URL = strenv(SITE_URL) + "/media/typo3/" |
     .mercure.publicUrl = strenv(SITE_URL) + "/.well-known/mercure" |
     .imgproxy.sourceUrl = strenv(SITE_URL) |
+    .keycloak.publicUrl = strenv(SITE_URL) + "/auth" |
     .httpRoute.parentRefs = env(PARENT_REFS) |
     .httpRoute.hostnames = env(HOSTNAMES)'
 }
@@ -411,6 +475,8 @@ cmd_deploy() {
   load_project "${project}" "${site_dir}" "${site_config}"
   need docker kubectl helm jq yq openssl
   imgproxy_check
+  solr_check
+  keycloak_check
   if [ "${asked}" = true ]; then
     gum style --border rounded --padding "0 1" >&2 \
       "Site:      ${PROJECT}" "Namespace: ${NAMESPACE}" \
@@ -418,6 +484,8 @@ cmd_deploy() {
       "Let's Encrypt: $(if [ -n "$(wildcard_for "${DOMAIN}")" ]; then echo "*.${WILDCARD_DOMAIN} (${WILDCARD_ENVIRONMENT}, ${WILDCARD_PROVIDER:-$(dns_default)})"; elif [ -n "${DOMAIN}" ]; then echo "${ACME_ENVIRONMENT}, DNS provider ${ACME_PROVIDER:-$(dns_default)}"; else echo "-"; fi)" \
       "Node IPs:  ${NODE_IPS}" "PHP:       ${PHP_VERSION}" \
       "Images:    $([ "${IMGPROXY}" = true ] && echo "imgproxy" || echo "ImageMagick 7")" \
+      "Solr:      $([ "${SOLR}" = true ] && echo "on, ${SOLR_VERSION:-chart default} ($(jq -r '[.configsets[].cores[].name] | join(", ")' <<<"${SOLR_SPEC}"))" || echo off)" \
+      "Keycloak:  $([ "${KEYCLOAK}" = true ] && echo "on (https://${DOMAIN}/auth/)" || echo off)" \
       "Image:     $([ "${build}" = true ] && echo "build a new one" || echo "keep the current one")"
     gum confirm "Deploy?" || fail "cancelled"
   fi
@@ -549,6 +617,14 @@ cmd_deploy() {
       --arg sub "$(openssl rand -hex 32)" \
       '{stringData: {MERCURE_PUBLISHER_JWT_KEY: $pub, MERCURE_SUBSCRIBER_JWT_KEY: $sub}}')" >/dev/null
   fi
+  # Keycloak's database password and admin: always present, so keycloak.enabled can be switched on any time
+  if ! k get secret typo3-keycloak >/dev/null 2>&1; then
+    k create secret generic typo3-keycloak \
+      --from-literal=db-password="$(openssl rand -hex 24)" \
+      --from-literal=admin-username=admin \
+      --from-literal=admin-password="$(openssl rand -base64 18 | tr -d '/+=')A1." >/dev/null
+    k label secret typo3-keycloak k8s.mariadb.com/watch= >/dev/null
+  fi
 
   # 3. routing: Gateway, certificate, media route
   step "Routing ${DOMAIN:-(node IPs only)}"
@@ -625,6 +701,12 @@ cmd_deploy() {
   k exec garage-0 -- /garage bucket website --allow media >/dev/null
   wait_for "volumes" kubectl -n "${NAMESPACE}" wait pvc/typo3-fileadmin pvc/typo3-typo3temp-assets \
     --for=jsonpath='{.status.phase}'=Bound --timeout=5m
+  if [ "${KEYCLOAK}" = true ]; then
+    k apply -f "${ROOT}/k8s/platform/optional/keycloak.yaml" >/dev/null
+    wait_for "Keycloak's database" kubectl -n "${NAMESPACE}" wait database/keycloak user/keycloak grant/keycloak \
+      --for=condition=Ready --timeout=5m
+    keycloak_import_configmap
+  fi
 
   # 5. first install
   mariadb_root() {
@@ -731,6 +813,11 @@ YAML
   else
     coredns_unset "${NAMESPACE}"
   fi
+  # Solr and Keycloak on or off, whatever the site's helm: says: the deploy
+  # steps around the release (database, realms, cores) follow kate.yaml
+  local service_args=(--set solr.enabled="${SOLR}" --set keycloak.enabled="${KEYCLOAK}")
+  [ -z "${KEYCLOAK_REALM}" ] || service_args+=(--set-string keycloak.realm="${KEYCLOAK_REALM}")
+  [ -z "${SOLR_VERSION}" ] || service_args+=(--set-string solr.image.tag="${SOLR_VERSION}")
   helm_values() { if [ -f "$1" ]; then yq '.helm // {}' "$1"; else echo "{}"; fi; }
   helm_values "${KATE_FILE}" > "${WORK_DIR}/cluster-kate.yaml"
   if [ -f "${PROJECT_FILE}" ]; then yq '.helm // {}' <<<"${SITE_SETTINGS}"; else echo "{}"; fi > "${WORK_DIR}/project-kate.yaml"
@@ -744,6 +831,7 @@ YAML
       --set image.repository="${image}" \
       --set image.digest="${digest}" \
       ${imgproxy_args[@]+"${imgproxy_args[@]}"} \
+      "${service_args[@]}" \
       --wait --timeout 15m
   if [ "${first_install}" = true ]; then
     k exec deploy/"${RELEASE}"-backend -- vendor/bin/typo3 cache:flush >/dev/null   # caches in Valkey are shared
@@ -761,7 +849,21 @@ YAML
   fi
   kubectl annotate namespace "${NAMESPACE}" --overwrite typo3-kate/images="${images}" >/dev/null
 
+  # Solr: EXT:solr's files from the new image, then the cores
+  if [ "${SOLR}" = true ]; then
+    step "Solr: configsets and cores from ${SOLR_CONFIG}"
+    solr_sync "${image}@${digest}"
+  elif k get pvc "data-${RELEASE}-solr-0" >/dev/null 2>&1; then
+    note "Solr is off; its index stays in PVC data-${RELEASE}-solr-0 (kubectl -n ${NAMESPACE} delete pvc data-${RELEASE}-solr-0 drops it)"
+  fi
+  if [ "${KEYCLOAK}" = false ] && k get database keycloak >/dev/null 2>&1; then
+    note "Keycloak is off; its database keycloak stays in the site's MariaDB (Documentation/guide/services.md: drop it)"
+  fi
+
   # summary
+  local services=()
+  [ "${KEYCLOAK}" = false ] || services+=("Keycloak: ${site_url}/auth/admin/   ./kate password ${PROJECT} --keycloak")
+  [ "${SOLR}" = false ] || services+=("Solr:     ./kate solr ${PROJECT}   (admin UI through a port-forward)")
   echo >&2
   k get pods -o wide >&2
   local where="${site_url}/"
@@ -770,7 +872,131 @@ YAML
   gum style --border rounded --padding "0 1" >&2 \
     "TYPO3:    ${where}" \
     "Backend:  ${site_url}/typo3   user: $(secret_value typo3-admin username)" \
-    "Password: ./kate password ${PROJECT}   (--copy: to the clipboard)"
+    "Password: ./kate password ${PROJECT}   (--copy: to the clipboard)" \
+    ${services[@]+"${services[@]}"}
+}
+
+# --- Keycloak and Solr: the deploy steps outside the chart ----------------------------
+# keycloak_import_configmap: the site's realm files (*.json in keycloak.import)
+# as ConfigMap keycloak-import; Keycloak imports them on every start and skips
+# realms it has. Server-side apply: no last-applied annotation (256 KiB limit),
+# and a file that is gone leaves the ConfigMap too.
+keycloak_import_configmap() {
+  local dir="${PROJECT_DIR}/${KEYCLOAK_IMPORT}" args=() f
+  if [ -d "${dir}" ]; then
+    for f in "${dir}"/*.json; do
+      [ -f "${f}" ] && args+=(--from-file="${f}")
+    done
+  fi
+  [ ${#args[@]} -gt 0 ] || note "No realm files in ${KEYCLOAK_IMPORT}: create the realm in the admin console"
+  k create configmap keycloak-import ${args[@]+"${args[@]}"} --dry-run=client -o yaml \
+    | k apply --server-side --force-conflicts -f - >/dev/null
+}
+
+# solr_sync <image>: what ddev-typo3-solr's `solrctl apply` does, for the
+# running release. Copies solr.xml, typo3lib and the configsets named in the
+# cores file (SOLR_SPEC) from a pod of <image> into the Solr volume, then
+# creates the missing cores. Only what changed is copied (checksums in
+# /var/solr/data/.kate). Solr restarts only for a new solr.xml or typo3lib
+# (first deploy, EXT:solr update); a changed configset reloads its cores.
+# Cores and configsets are never deleted.
+SOLR_DATA=/var/solr/data
+solr_exec() { k exec "${RELEASE}-solr-0" -c solr -- "$@"; }
+# solr_api <query>: Core Admin API, JSON (also for errors)
+solr_api() { solr_exec wget -qO- --content-on-error "http://localhost:8983/solr/admin/cores?${1}&wt=json" || true; }
+
+# solr_core_loaded <core>: wait until Solr has loaded the core; fail with its load error
+solr_core_loaded() {
+  local status _
+  for _ in $(seq 1 60); do
+    status="$(solr_api "action=STATUS&core=$1")"
+    if jq -e --arg c "$1" '.initFailures[$c] != null' <<<"${status}" >/dev/null 2>&1; then
+      fail "Solr core $1 does not load: $(jq -r --arg c "$1" '.initFailures[$c]' <<<"${status}")"
+    fi
+    jq -e --arg c "$1" '.status[$c].name != null' <<<"${status}" >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  fail "Solr core $1 has not loaded after 2 minutes: ./kate logs ${PROJECT} solr"
+}
+
+solr_sync() {
+  local image="$1" pod
+  wait_for "Solr" kubectl -n "${NAMESPACE}" rollout status "statefulset/${RELEASE}-solr" --timeout=5m
+  # A TYPO3 pod of this release's image (not one that is going away)
+  pod="$(k get pods -l "app.kubernetes.io/instance=${RELEASE}" -o json | jq -r --arg image "${image}" '
+    [.items[] | select(.metadata.labels["app.kubernetes.io/component"] | IN("backend", "frontend"))
+     | select(.metadata.deletionTimestamp == null and .status.phase == "Running")
+     | select(.spec.containers[0].image == $image)][0].metadata.name // empty')"
+  [ -n "${pod}" ] || fail "no running TYPO3 pod with ${image} to copy EXT:solr's files from"
+
+  # Units: <name> <path in the image> <target in the Solr volume>
+  local units=() unit name path target hash saved changed=() restart=false
+  units+=("solr.xml $(jq -r .config <<<"${SOLR_SPEC}") ${SOLR_DATA}/solr.xml")
+  units+=("typo3lib $(jq -r .typo3lib <<<"${SOLR_SPEC}") ${SOLR_DATA}/typo3lib")
+  while read -r name path; do
+    units+=("configset-${name} ${path} ${SOLR_DATA}/configsets/${name}")
+  done < <(jq -r '.configsets[] | "\(.name) \(.path)"' <<<"${SOLR_SPEC}")
+
+  for unit in "${units[@]}"; do
+    read -r name path target <<<"${unit}"
+    # shellcheck disable=SC2016 # expanded by the pod's shell
+    hash="$(k exec "${pod}" -- sh -c 'cd /app && test -e "$1" && find "$1" -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64' sh "${path}" || true)"
+    [ -n "${hash}" ] \
+      || fail "${path} (${SOLR_CONFIG}) is not in the site's image: is apache-solr-for-typo3/solr installed? ./kate composer ${PROJECT} require apache-solr-for-typo3/solr"
+    saved="$(solr_exec cat "${SOLR_DATA}/.kate/${name}.sha256" 2>/dev/null || true)"
+    [ "${hash}" != "${saved}" ] || continue
+    note "Copying ${path}"
+    # shellcheck disable=SC2016 # expanded by Solr's shell
+    k exec "${pod}" -- tar -C "/app/$(dirname "${path}")" -cf - "$(basename "${path}")" \
+      | k exec -i "${RELEASE}-solr-0" -c solr -- sh -c 'set -e
+          incoming="$1/.kate/incoming"
+          rm -rf "${incoming}" && mkdir -p "${incoming}" && tar -C "${incoming}" -xf -
+          rm -rf "$2" && mkdir -p "$(dirname "$2")" && mv "${incoming}/$3" "$2"
+          echo "$4" > "$1/.kate/$5.sha256"' sh "${SOLR_DATA}" "${target}" "$(basename "${path}")" "${hash}" "${name}"
+    changed+=("${name}")
+    [[ "${name}" == configset-* ]] || restart=true
+  done
+
+  # A core of another configset (e.g. ext_solr_13_0_0 before an EXT:solr
+  # update): point it at its configset from the file, which needs a restart
+  local core set schema current
+  while read -r core set schema; do
+    current="$(solr_exec sed -n 's/^configSet=//p' "${SOLR_DATA}/${core}/core.properties" 2>/dev/null || true)"
+    [ -n "${current}" ] && [ "${current}" != "${set}" ] || continue
+    note "Core ${core}: configset ${current} -> ${set} (reindex it afterwards)"
+    solr_exec sed -i "s/^configSet=.*/configSet=${set}/" "${SOLR_DATA}/${core}/core.properties"
+    restart=true
+  done < <(jq -r '.configsets[] | .name as $set | .cores[] | "\(.name) \($set) \(.schema)"' <<<"${SOLR_SPEC}")
+
+  if [ "${restart}" = true ]; then
+    note "Restarting Solr (new solr.xml, typo3lib or configset of a core)"
+    k delete pod "${RELEASE}-solr-0" >/dev/null
+    local _
+    for _ in $(seq 1 60); do
+      k get pod "${RELEASE}-solr-0" >/dev/null 2>&1 && break
+      sleep 2
+    done
+    wait_for "Solr" kubectl -n "${NAMESPACE}" wait "pod/${RELEASE}-solr-0" --for=condition=Ready --timeout=5m
+  fi
+
+  # Cores: create the missing ones, reload those of a changed configset. A
+  # core exists when its core.properties does; Solr answers before it has
+  # loaded its cores, so wait for each one (or its load error).
+  local response created=() reloaded=()
+  while read -r core set schema; do
+    if solr_exec test -f "${SOLR_DATA}/${core}/core.properties"; then
+      solr_core_loaded "${core}"
+      [ "${restart}" = false ] && [[ " ${changed[*]} " == *" configset-${set} "* ]] || continue
+      response="$(solr_api "action=RELOAD&core=${core}")"
+      reloaded+=("${core}")
+    else
+      response="$(solr_api "action=CREATE&name=${core}&configSet=${set}&schema=${schema}")"
+      created+=("${core}")
+    fi
+    jq -e '.responseHeader.status == 0' <<<"${response}" >/dev/null 2>&1 \
+      || fail "Solr core ${core}: $(jq -r '.error.msg // .' <<<"${response}" 2>/dev/null || echo "${response}")"
+  done < <(jq -r '.configsets[] | .name as $set | .cores[] | "\(.name) \($set) \(.schema)"' <<<"${SOLR_SPEC}")
+  note "Solr cores: $(jq -r '[.configsets[].cores[].name] | join(", ")' <<<"${SOLR_SPEC}")${created[*]:+ (created: ${created[*]})}${reloaded[*]:+ (reloaded: ${reloaded[*]})}"
 }
 
 # --- certificates kept across rebuilds --------------------------------------------------
@@ -1307,11 +1533,11 @@ cmd_status() {
   need kubectl helm jq yq
   connect
   wildcard_from_cluster
-  local rows=() p state cert pods garage
+  local rows=() p state cert pods garage services
   for p in $(list_projects); do
     load_project "${p}"
     if ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
-      rows+=("${PROJECT},${NAMESPACE},${DOMAIN:-node IPs},not deployed,-,-,-")
+      rows+=("${PROJECT},${NAMESPACE},${DOMAIN:-node IPs},not deployed,-,-,-,-")
       continue
     fi
     state="$(helm -n "${NAMESPACE}" status "${RELEASE}" -o json 2>/dev/null | jq -r '.info.status // "no release"' || echo "no release")"
@@ -1330,9 +1556,11 @@ cmd_status() {
     elif kubectl -n "${NAMESPACE}" get statefulset garage >/dev/null 2>&1; then
       garage="off"
     fi
-    rows+=("${PROJECT},${NAMESPACE},${DOMAIN:-node IPs},${state},${cert:-?},${pods},${garage}")
+    services="$(kubectl -n "${NAMESPACE}" get statefulsets,deployments -l "app.kubernetes.io/instance=${RELEASE}" -o json \
+      | jq -r '[.items[].metadata.labels["app.kubernetes.io/component"] | select(. == "solr" or . == "keycloak")] | sort | join(" + ") | if . == "" then "-" else . end')"
+    rows+=("${PROJECT},${NAMESPACE},${DOMAIN:-node IPs},${state},${cert:-?},${pods},${garage},${services}")
   done
-  printf '%s\n' "${rows[@]}" | gum table --print --separator "," --columns "Site,Namespace,Domain,Release,Certificate,Pods,Garage UI"
+  printf '%s\n' "${rows[@]}" | gum table --print --separator "," --columns "Site,Namespace,Domain,Release,Certificate,Pods,Garage UI,Services"
   note "Garage UI: ./kate garage <site> opens it on the site's port, with the token (garage.ui: true in its kate.yaml)"
 }
 
@@ -1400,11 +1628,12 @@ clipboard_cmd() {
 
 # --- password: the backend login of a site ----------------------------------------------
 cmd_password() {
-  local project="" copy=false arg
+  local project="" copy=false keycloak=false arg
   for arg in "$@"; do
     case "${arg}" in
       --copy) copy=true ;;
-      -*) fail "Usage: ./kate password [<site>] [--copy]" ;;
+      --keycloak) keycloak=true ;;
+      -*) fail "Usage: ./kate password [<site>] [--copy] [--keycloak]" ;;
       *) [ -z "${project}" ] || fail "one site at a time"; project="${arg}" ;;
     esac
   done
@@ -1417,22 +1646,33 @@ cmd_password() {
     deployed="$(deployed_sites)"
     [ -n "${deployed}" ] || fail "no deployed site found"
     # shellcheck disable=SC2086 # one site per line
-    project="$(ask_choose "<site>" "Backend login of which site?" ${deployed})"
+    project="$(ask_choose "<site>" "$([ "${keycloak}" = true ] && echo "Keycloak admin" || echo "Backend") login of which site?" ${deployed})"
   fi
   site_namespace "${project}"
-  k get secret typo3-admin >/dev/null 2>&1 || fail "no Secret typo3-admin in ${NAMESPACE}"
 
-  local user password domain url
-  user="$(secret_value typo3-admin username)"
-  password="$(secret_value typo3-admin password)"
+  local user password domain url label=Backend
   domain="$(kubectl get namespace "${NAMESPACE}" -o json | jq -r '.metadata.annotations["typo3-kate/domain"] // ""')"
-  url="https://${domain:-${MASTER_IP}}/typo3"
+  if [ "${keycloak}" = true ]; then
+    # The admin Keycloak created on its first start (keycloak.enabled)
+    k get deployment "${RELEASE}-keycloak" >/dev/null 2>&1 \
+      || fail "Keycloak is off for ${project}: set keycloak.enabled: true in its kate.yaml, then ./kate deploy ${project}"
+    label=Keycloak
+    user="$(secret_value typo3-keycloak admin-username)"
+    password="$(secret_value typo3-keycloak admin-password)"
+    url="https://${domain}/auth/admin/"
+  else
+    k get secret typo3-admin >/dev/null 2>&1 || fail "no Secret typo3-admin in ${NAMESPACE}"
+    user="$(secret_value typo3-admin username)"
+    password="$(secret_value typo3-admin password)"
+    url="https://${domain:-${MASTER_IP}}/typo3"
+  fi
+  label="$(printf '%-9s' "${label}:")"
   if [ "${copy}" = true ]; then
     # shellcheck disable=SC2086 # the tool and its options
     printf '%s' "${password}" | ${clip}
-    gum style --border rounded --padding "0 1" >&2 "Backend:  ${url}" "User:     ${user}" "Password: copied to the clipboard"
+    gum style --border rounded --padding "0 1" >&2 "${label} ${url}" "User:     ${user}" "Password: copied to the clipboard"
   else
-    gum style --border rounded --padding "0 1" >&2 "Backend:  ${url}" "User:     ${user}"
+    gum style --border rounded --padding "0 1" >&2 "${label} ${url}" "User:     ${user}"
     # stdout, so ./kate password <site> | pbcopy also works
     echo "${password}"
   fi
@@ -1508,6 +1748,42 @@ cmd_garage() {
   # stdout, so ./kate garage <site> | head -1 also works
   [ "${copy}" = true ] || echo "${token}"
   k port-forward --address "${address}" pod/garage-0 "${port}:3903" >/dev/null
+}
+
+# --- solr: Solr's admin UI for a site ----------------------------------------------------
+# solr_port <namespace>: the site's local port for it, the same every time
+solr_port() { echo $((38000 + $(printf '%s' "$1" | cksum | cut -d' ' -f1) % 1000)); }
+
+# Solr has no login: the UI is only reachable through this port-forward
+cmd_solr() {
+  local project="" address=127.0.0.1 port=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --address) [ $# -ge 2 ] || fail "--address needs an IP address"; address="$2"; shift ;;
+      --port) [ $# -ge 2 ] || fail "--port needs a number"; port="$2"; shift ;;
+      -*) fail "Usage: ./kate solr [<site>] [--address <ip>] [--port <n>]" ;;
+      *) [ -z "${project}" ] || fail "unexpected '$1': ./kate solr takes one site"
+         project="$1" ;;
+    esac
+    shift
+  done
+  [ -z "${port}" ] || { [[ "${port}" =~ ^[0-9]+$ ]] && [ "${port}" -ge 1024 ] && [ "${port}" -le 65535 ]; } \
+    || fail "--port must be a number from 1024 to 65535, not '${port}'"
+  need kubectl jq yq
+  connect
+  if [ -z "${project}" ]; then
+    local deployed
+    deployed="$(deployed_sites)"
+    [ -n "${deployed}" ] || fail "no deployed site found"
+    # shellcheck disable=SC2086 # one site per line
+    project="$(ask_choose "<site>" "Solr of which site?" ${deployed})"
+  fi
+  site_namespace "${project}"
+  k get statefulset "${RELEASE}-solr" >/dev/null 2>&1 \
+    || fail "Solr is off for ${project}: set solr.enabled: true in its kate.yaml, then ./kate deploy ${project}"
+  [ -n "${port}" ] || port="$(solr_port "${NAMESPACE}")"
+  gum style --border rounded --padding "0 1" >&2 "Solr admin: http://${address}:${port}/solr/" "Ctrl-C ends it."
+  k port-forward --address "${address}" "svc/${RELEASE}-solr" "${port}:8983" >/dev/null
 }
 
 # --- composer: for a site, with its own PHP ------------------------------------------------
@@ -1601,7 +1877,7 @@ cmd_reprocess() {
 log_selector() {
   case "$1" in
     typo3) echo "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/name=typo3" ;;
-    frontend | backend | messenger | scheduler | mercure | migrations)
+    frontend | backend | messenger | scheduler | mercure | migrations | solr | keycloak)
       echo "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=$1" ;;
     mariadb) echo "app.kubernetes.io/instance=typo3-mariadb" ;;
     valkey) echo "app.kubernetes.io/instance=typo3-valkey" ;;
@@ -1610,7 +1886,7 @@ log_selector() {
     *) return 1 ;;
   esac
 }
-LOG_COMPONENTS="typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage"
+LOG_COMPONENTS="typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage solr keycloak"
 
 cmd_logs() {
   local usage="Usage: ./kate logs [<site>] [<component>] [-f|--follow] [--since <duration>] [--tail <lines>]"
@@ -1728,7 +2004,7 @@ cmd_remove() {
     fi
   fi
 
-  local lines=("Site ${project}: namespace ${NAMESPACE} with its database, files and Secrets")
+  local lines=("Site ${project}: namespace ${NAMESPACE} with its database, files and Secrets (Solr's index and Keycloak's data too)")
   if [ -n "${pvs}" ]; then
     local line
     while read -r line; do lines+=("  volume ${line}"); done <<<"${pvs}"
@@ -1810,7 +2086,7 @@ _kate() {
     [ "${site}" = kate ] || deployable="${deployable} ${site}"
   done
   if [ "${COMP_CWORD}" -eq 1 ]; then
-    words="deploy new status logs password garage certificates reprocess composer dns remove values manifests autocomplete help"
+    words="deploy new status logs password garage solr certificates reprocess composer dns remove values manifests autocomplete help"
   else
     case "${cmd}:${prev}" in
       new:--acme) words="staging production" ;;
@@ -1818,14 +2094,15 @@ _kate() {
       new:--from) words="${sites}" ;;
       deploy:--site-config) mapfile -t COMPREPLY < <(compgen -f -- "${cur}"); return ;;
       manifests:--issuer) words="letsencrypt letsencrypt-staging" ;;
-      new:--domain | new:--namespace | values:--hostname | manifests:--hostname | logs:--since | logs:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port) COMPREPLY=(); return ;;
+      new:--domain | new:--namespace | values:--hostname | manifests:--hostname | logs:--since | logs:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port | solr:--address | solr:--port) COMPREPLY=(); return ;;
       *)
         case "${cmd}" in
           deploy) words="${deployable} --all --no-build --site-dir --site-config" ;;
           new) words="--domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from" ;;
           remove) words="${sites} --yes --delete-volumes" ;;
-          password) words="${sites} --copy" ;;
+          password) words="${sites} --copy --keycloak" ;;
           garage) words="${sites} --address --port --copy" ;;
+          solr) words="${sites} --address --port" ;;
           reprocess) words="${sites}" ;;
           composer)
             if [ "${COMP_CWORD}" -eq 2 ]; then words="${sites}"
@@ -1834,7 +2111,7 @@ _kate() {
           logs)
             # the site first, then the component
             if [ "${COMP_CWORD}" -eq 2 ]; then words="${sites} -f --since --tail"
-            else words="typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage -f --since --tail"; fi ;;
+            else words="typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage solr keycloak -f --since --tail"; fi ;;
           values) words="--hostname --node-ips" ;;
           manifests) words="--hostname --issuer --node-ips" ;;
           autocomplete) words="bash zsh --print" ;;
@@ -1864,6 +2141,7 @@ _kate() {
       'status:every site and its state'
       'password:backend login of a site'
       'garage:the Garage web admin of a site'
+      'solr:the Solr admin UI of a site'
       'logs:what the pods of a site write'
       'certificates:the saved certificate copies'
       'reprocess:make every processed image of a site again'
@@ -1884,14 +2162,15 @@ _kate() {
     new:--from) compadd -a sites; return ;;
     deploy:--site-config) _files; return ;;
     manifests:--issuer) compadd letsencrypt letsencrypt-staging; return ;;
-    new:--domain|new:--namespace|values:--hostname|manifests:--hostname|logs:--since|logs:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port) _message 'value'; return ;;
+    new:--domain|new:--namespace|values:--hostname|manifests:--hostname|logs:--since|logs:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port|solr:--address|solr:--port) _message 'value'; return ;;
   esac
   case "${cmd}" in
     deploy) compadd -- ${sites:#kate}; compadd -- --all --no-build --site-dir --site-config ;;
     new) compadd -- --domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from ;;
     remove) compadd -a sites; compadd -- --yes --delete-volumes ;;
-    password) compadd -a sites; compadd -- --copy ;;
+    password) compadd -a sites; compadd -- --copy --keycloak ;;
     garage) compadd -a sites; compadd -- --address --port --copy ;;
+    solr) compadd -a sites; compadd -- --address --port ;;
     reprocess) compadd -a sites ;;
     composer)
       if (( CURRENT == 3 )); then compadd -a sites
@@ -1899,7 +2178,7 @@ _kate() {
     dns) compadd -- --ip --ttl --yes ;;
     logs)
       if (( CURRENT == 3 )); then compadd -a sites
-      else compadd typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage; fi
+      else compadd typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage solr keycloak; fi
       compadd -- -f --since --tail ;;
     values) compadd -- --hostname --node-ips ;;
     manifests) compadd -- --hostname --issuer --node-ips ;;
@@ -1950,13 +2229,13 @@ cmd_autocomplete() {
 }
 
 # --- main ------------------------------------------------------------------------------
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 
 command="${1:-}"
 [ $# -eq 0 ] || shift
 if [ -z "${command}" ]; then
   interactive || { usage; exit 1; }
-  command="$(gum choose --header "typo3-kate" deploy new status logs password garage certificates reprocess dns remove autocomplete help)"
+  command="$(gum choose --header "typo3-kate" deploy new status logs password garage solr certificates reprocess dns remove autocomplete help)"
 fi
 case "${command}" in
   deploy) cmd_deploy "$@" ;;
@@ -1965,6 +2244,7 @@ case "${command}" in
   remove) cmd_remove "$@" ;;
   password) cmd_password "$@" ;;
   garage) cmd_garage "$@" ;;
+  solr) cmd_solr "$@" ;;
   logs) cmd_logs "$@" ;;
   certificates) cmd_certificates "$@" ;;
   reprocess) cmd_reprocess "$@" ;;
