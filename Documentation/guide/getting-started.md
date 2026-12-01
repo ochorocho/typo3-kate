@@ -76,7 +76,9 @@ More on this in [Dashboard & kubectl](./dashboard). Then deploy a site from the 
 ## 4. Remove it
 
 ```sh
-tofu destroy -var-file=macos.tfvars -parallelism=1
+tofu destroy -var-file=macos.tfvars -parallelism=1 -var allow_data_loss=true
 ```
+
+This deletes every site's data with the disks. Without `-var allow_data_loss=true`, OpenTofu refuses: see [Data protection](./operations#data-protection).
 
 See [Day-to-day operations](./operations) for rebuilding, resizing and removing only the VMs.

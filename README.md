@@ -96,7 +96,7 @@ The site is then on https://10.17.3.10/ (CA in `infra/cluster-ca.crt`). To reach
 ./kate autocomplete                                # tab completion for zsh or bash (once)
 helm -n typo3 rollback typo3 <revision>              # go back to an earlier release
 ./kate logs kate frontend -f                         # logs (also: backend, migrations, mariadb, …)
-cd infra && tofu destroy -var-file=macos.tfvars -parallelism=1   # remove everything
+cd infra && tofu destroy -var-file=macos.tfvars -parallelism=1 -var allow_data_loss=true   # remove everything, ALL site data too
 ```
 
 To deploy a site from its own repository with GitLab CI, use the image `ghcr.io/ochorocho/typo3-kate-ci`: see [Deploy from GitLab CI](https://ochorocho.github.io/typo3-kate/guide/gitlab-ci).

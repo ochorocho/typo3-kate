@@ -204,3 +204,9 @@ variable "wait_for_cluster" {
   type        = bool
   default     = true
 }
+
+variable "allow_data_loss" {
+  description = "Lets a plan destroy or replace the nodes' root disks, which hold every site's data (databases, S3, Solr, NFS files). Pass -var allow_data_loss=true only to tofu destroy or a deliberate rebuild."
+  type        = bool
+  default     = false
+}

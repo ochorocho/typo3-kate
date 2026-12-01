@@ -79,7 +79,7 @@ Other causes: no internet in the VMs (the chart is downloaded from `kubernetes-s
 
 ## Changed a setting but the VM ignores it
 
-cloud-init only runs on a node's first boot. The configuration replaces a node's root disk whenever its cloud-init ISO changes (`replace_triggered_by`). If you changed something outside OpenTofu, rebuild the node.
+cloud-init only runs on a node's first boot. The configuration replaces a node's root disk whenever its cloud-init ISO changes (`replace_triggered_by`). Such a plan stops with `Resource instance cannot be destroyed`, because the disk holds site data: see [Data protection](./operations#data-protection). If you changed something outside OpenTofu, rebuild the node.
 
 ## Ubuntu host: `Permission denied` on disk images
 

@@ -178,8 +178,10 @@ resource "libvirt_volume" "root" {
   size           = each.value.size.disk_gb * 1024 * 1024 * 1024
 
   # cloud-init only runs on first boot, so a changed config needs a fresh disk.
+  # These disks hold every site's data: a plan that would delete one stops here.
   lifecycle {
     replace_triggered_by = [libvirt_cloudinit_disk.init[each.key]]
+    prevent_destroy      = !var.allow_data_loss # deletes all site data: -var allow_data_loss=true
   }
 }
 

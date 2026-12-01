@@ -54,7 +54,7 @@ tofu output dashboard_url
 $(tofu output -raw dashboard_token_command)   # paste the token into Headlamp
 ```
 
-`tofu destroy -var-file=... -parallelism=1` removes everything again.
+`tofu destroy -var-file=... -parallelism=1 -var allow_data_loss=true` removes everything again, with every site's data. The root disks hold that data, so without the variable OpenTofu refuses any plan that destroys or replaces one (also a `tofu apply` after a cloud-init change).
 
 ## Customising
 

@@ -51,6 +51,7 @@ Not every combination is allowed: `socket_vmnet` requires `platform = "macos"`, 
 | `registry_size_gb` | `10` | Disk space for the registry |
 | `cert_manager_version` | `"v1.21.3"` | cert-manager Helm chart version |
 | `acme_email` | `null` | optional contact address for the Let's Encrypt account. `acme.email` in `../kate-global.yaml` wins |
+| `allow_data_loss` | `false` | Lets a plan destroy or replace the nodes' root disks, which hold every site's data. Pass `-var allow_data_loss=true` only to `tofu destroy` or a deliberate rebuild; see [Data protection](../guide/operations#data-protection) |
 | `wait_for_cluster` | `true` | After copying the manifests, wait for the dashboard and the platform (registry, NFS driver, mariadb-operator, cert-manager, Let's Encrypt issuers, Gateway) |
 
 `acme_domain` and `acme_environment` are gone: each site sets `domain` and `acme.environment` in `projects/<name>/kate.yaml`, read by `./kate deploy`.
