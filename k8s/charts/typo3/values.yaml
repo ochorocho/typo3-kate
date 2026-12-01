@@ -220,6 +220,7 @@ messenger:
 #   MERCURE_URL         internal hub URL, for publishing
 #   MERCURE_PUBLIC_URL  hub URL for browsers (= publicUrl)
 #   MERCURE_JWT_ISSUER  the `iss` claim tokens must carry (= trustedIssuer)
+#   MERCURE_COOKIE_NAME the subscriber cookie (= cookieName)
 # Tokens also need `aud` = publicUrl and an `exp` claim (Mercure 1.x).
 #
 # One replica only: the default bolt transport keeps state in the pod, so
@@ -237,6 +238,10 @@ mercure:
   publicUrl: ""
   # Token issuer; empty = origin of publicUrl (https://www.example.com)
   trustedIssuer: ""
+  # Subscriber cookie, for the hub and TYPO3; empty = __Secure-mercure_<namespace>_<release>.
+  # Not the protocol's default: a cookie another site scoped to the parent domain
+  # would reach this hub too, and it takes the first one
+  cookieName: ""
   # Let subscribers without a token receive public updates
   anonymous: false
   # More Mercure directives, one per line (e.g. "subscriptions")

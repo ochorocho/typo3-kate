@@ -173,6 +173,14 @@ if ($dsn = $env('TYPO3_MAIL_DSN')) {
 $GLOBALS['TYPO3_CONF_VARS']['MAIL']['defaultMailFromAddress'] = $env('TYPO3_MAIL_FROM_ADDRESS', 'noreply@example.com');
 
 // ---------------------------------------------------------------------------
+// Mercure (mercure.enabled): the site's own subscriber cookie name, the same
+// as the hub's (EXT:mercure has no environment variable for it)
+// ---------------------------------------------------------------------------
+if (($cookieName = $env('MERCURE_COOKIE_NAME', '')) !== '') {
+    $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mercure']['cookieName'] = $cookieName;
+}
+
+// ---------------------------------------------------------------------------
 // Image processing
 // ---------------------------------------------------------------------------
 // The base image says what it has (docker/base.Dockerfile): ImageMagick 7, or

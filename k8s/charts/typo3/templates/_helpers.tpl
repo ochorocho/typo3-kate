@@ -64,6 +64,12 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{/* Mercure: subscriber cookie name, one per release, so sites under one parent
+domain don't send each other's cookies to their hubs */}}
+{{- define "typo3.mercureCookieName" -}}
+{{- .Values.mercure.cookieName | default (printf "__Secure-mercure_%s_%s" .Release.Namespace .Release.Name) -}}
+{{- end -}}
+
 {{/* Keycloak: public base URL without a trailing slash */}}
 {{- define "typo3.keycloakPublicUrl" -}}
 {{- trimSuffix "/" (required "keycloak.publicUrl is required, e.g. https://www.example.com/auth" .Values.keycloak.publicUrl) -}}
@@ -122,6 +128,8 @@ app.kubernetes.io/component: {{ .component }}
   value: {{ include "typo3.mercurePublicUrl" . | quote }}
 - name: MERCURE_JWT_ISSUER
   value: {{ include "typo3.mercureIssuer" . | quote }}
+- name: MERCURE_COOKIE_NAME
+  value: {{ include "typo3.mercureCookieName" . | quote }}
 {{- end }}
 {{- if .Values.imgproxy.enabled }}
 - name: TYPO3_IMGPROXY_URL

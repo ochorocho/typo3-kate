@@ -255,7 +255,7 @@ Only database and Valkey count for `/_health/ready`: pages work without the work
 
 ### Mercure
 
-[`ochorocho/typo3-mercure`](https://packagist.org/packages/ochorocho/typo3-mercure) connects TYPO3 to the hub. It reads the variables the chart sets (`MERCURE_URL`, `MERCURE_PUBLIC_URL`, the JWT keys, `MERCURE_JWT_ISSUER`). The hub is on by default (`mercure.enabled: true` in `k8s/values/cluster.yaml`); a site can switch it off with `mercure.enabled: false` in its `helm:`. Try it:
+[`ochorocho/typo3-mercure`](https://packagist.org/packages/ochorocho/typo3-mercure) connects TYPO3 to the hub. It reads the variables the chart sets (`MERCURE_URL`, `MERCURE_PUBLIC_URL`, the JWT keys, `MERCURE_JWT_ISSUER`); `config/system/kubernetes.php` sets its subscriber cookie from `MERCURE_COOKIE_NAME`. Each site has its own cookie name (`__Secure-mercure_<namespace>_<release>`, `mercure.cookieName` to change it), so a cookie another site scoped to the parent domain never reaches this site's hub. The hub is on by default (`mercure.enabled: true` in `k8s/values/cluster.yaml`); a site can switch it off with `mercure.enabled: false` in its `helm:`. Try it:
 
 ```sh
 kubectl -n typo3 exec deploy/typo3-backend -- vendor/bin/typo3 mercure:publish https://kate.ochorocho.dev/demo '{"hello":"world"}'

@@ -1,6 +1,6 @@
 {{- if .Values.mercure.enabled }}
 {{- $cfg := .Values.mercure }}
-{{- $directives := list (printf "resource_identifier %s" (include "typo3.mercurePublicUrl" .)) }}
+{{- $directives := list (printf "resource_identifier %s" (include "typo3.mercurePublicUrl" .)) (printf "cookie_name %s" (include "typo3.mercureCookieName" .)) }}
 {{- if $cfg.anonymous }}{{- $directives = append $directives "anonymous" }}{{- end }}
 {{- with $cfg.extraDirectives }}{{- $directives = append $directives (trim .) }}{{- end }}
 apiVersion: apps/v1
