@@ -984,7 +984,7 @@ solr_sync() {
   # loaded its cores, so wait for each one (or its load error).
   local response created=() reloaded=()
   while read -r core set schema; do
-    if solr_exec test -f "${SOLR_DATA}/${core}/core.properties"; then
+    if solr_exec test -f "${SOLR_DATA}/${core}/core.properties" 2>/dev/null; then
       solr_core_loaded "${core}"
       [ "${restart}" = false ] && [[ " ${changed[*]} " == *" configset-${set} "* ]] || continue
       response="$(solr_api "action=RELOAD&core=${core}")"
