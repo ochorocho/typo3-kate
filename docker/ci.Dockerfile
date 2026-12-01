@@ -9,7 +9,7 @@
 #
 # Tool versions: bump the version and both checksums together, from
 #   kubectl  https://dl.k8s.io/release/v<version>/bin/linux/<arch>/kubectl.sha256
-#            (the minor of k3s' stable channel, infra/variables.tf k3s_channel)
+#            (the minor of k3s' stable channel, k3s_channel in kate-infrastructure)
 #   helm     https://get.helm.sh/helm-v<version>-linux-<arch>.tar.gz.sha256sum
 #   yq       https://github.com/mikefarah/yq/releases/download/v<version>/checksums-bsd
 #   gum      https://github.com/charmbracelet/gum/releases/download/v<version>/checksums.txt

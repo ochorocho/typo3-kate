@@ -16,7 +16,7 @@ export default withMermaid(defineConfig({
   themeConfig: {
     nav: [
       { text: 'Guide', link: '/guide/getting-started' },
-      { text: 'Reference', link: '/reference/variables' },
+      { text: 'Reference', link: '/reference/settings' },
     ],
 
     sidebar: [
@@ -24,9 +24,7 @@ export default withMermaid(defineConfig({
         text: 'Guide',
         items: [
           { text: 'Getting started', link: '/guide/getting-started' },
-          { text: 'macOS host', link: '/guide/macos' },
-          { text: 'Odroid H2 host', link: '/guide/odroid' },
-          { text: 'Raspberry Pi 5 host', link: '/guide/raspberry-pi5' },
+          { text: 'Cluster (kate-infrastructure)', link: 'https://git.ochorocho.dev/ochorocho/kate-infrastructure' },
           { text: 'Dashboard & kubectl', link: '/guide/dashboard' },
           { text: 'TYPO3 on the cluster', link: '/guide/typo3' },
           { text: 'Optional services: Solr & Keycloak', link: '/guide/services' },
@@ -40,7 +38,6 @@ export default withMermaid(defineConfig({
         text: 'Reference',
         items: [
           { text: 'Settings (kate-global.yaml, kate.yaml)', link: '/reference/settings' },
-          { text: 'Variables', link: '/reference/variables' },
           { text: 'How it works', link: '/reference/architecture' },
           { text: 'TYPO3 architecture', link: '/reference/typo3-architecture' },
           { text: 'Files', link: '/reference/files' },

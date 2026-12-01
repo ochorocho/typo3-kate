@@ -2,6 +2,8 @@
 
 ## Overview
 
+The cluster comes from the OpenTofu code in [kate-infrastructure](https://git.ochorocho.dev/ochorocho/kate-infrastructure). Paths below are relative to its checkout.
+
 ```mermaid
 flowchart TD
   apply(["tofu apply"])
@@ -10,9 +12,9 @@ flowchart TD
   pool --> domain["libvirt domain per node<br/>VM on hvf (macOS) or kvm (Linux)"]
   iso --> domain
   domain --> boot["first boot: cloud-init<br/>static IP on lan0, /etc/hosts, SSH key,<br/>k3s config, install k3s (server or agent)"]
-  boot --> ready["wait-for-cluster.sh<br/>nodes ready, writes infra/kubeconfig"]
+  boot --> ready["wait-for-cluster.sh<br/>nodes ready, writes kubeconfig"]
   ready --> platform["push-manifests.sh<br/>platform manifests to the master,<br/>waits for registry, NFS, cert-manager, Gateway"]
-  ready --> keys["authorized-keys.sh<br/>SSH keys from kate-global.yaml on every node"]
+  ready --> keys["authorized-keys.sh<br/>SSH keys from settings.yaml on every node"]
 ```
 
 ## Resources
@@ -26,8 +28,8 @@ flowchart TD
 | `libvirt_network.cluster` | 0–1 | Only with `network_mode = "nat"` |
 | `libvirt_cloudinit_disk.init` | 3 | Per-node cloud-init ISO |
 | `libvirt_domain.node` | 3 | The VMs |
-| `terraform_data.cluster_ready` | 1 | runs `wait-for-cluster.sh`: nodes ready, writes `infra/kubeconfig` |
-| `local_sensitive_file.manifest` | 6–7 | rendered platform manifests in `infra/.manifests/` |
+| `terraform_data.cluster_ready` | 1 | runs `wait-for-cluster.sh`: nodes ready, writes `kubeconfig` |
+| `local_sensitive_file.manifest` | 6–7 | rendered platform manifests in `.manifests/` |
 | `terraform_data.platform` | 1 | runs `push-manifests.sh`: copies them to the master and waits for the platform |
 | `tls_*`, `local_file.ca_certificate` | 6 | cluster CA and Gateway certificate |
 
@@ -62,7 +64,7 @@ cloud-init writes `/etc/rancher/k3s/config.yaml` before running the official ins
 
 ## Platform manifests
 
-Cluster add-ons are plain Kubernetes manifests in `infra/templates/`. OpenTofu renders them into `infra/.manifests/` (git-ignored: they contain keys and the DNS token), and `scripts/push-manifests.sh` copies them over ssh to `/var/lib/rancher/k3s/server/manifests/` on the master as `tofu-*.yaml`. k3s applies every file in that folder and re-applies it when it changes; when a `tofu-*.yaml` disappears, k3s removes its resources.
+Cluster add-ons are plain Kubernetes manifests in kate-infrastructure's `templates/`. OpenTofu renders them into `.manifests/` (git-ignored: they contain keys and the DNS token), and `scripts/push-manifests.sh` copies them over ssh to `/var/lib/rancher/k3s/server/manifests/` on the master as `tofu-*.yaml`. k3s applies every file in that folder and re-applies it when it changes; when a `tofu-*.yaml` disappears, k3s removes its resources.
 
 They are deliberately **not** part of cloud-init: a change to cloud-init rebuilds the VMs, a change to a manifest only re-runs `terraform_data.platform`.
 
@@ -92,8 +94,8 @@ browser ──:80───▶ public-gateway http ─▶ redirect to https
 
 | Object | Namespace | Created by |
 |---|---|---|
-| Gateway `public-gateway`, GatewayClass `traefik`, Secret `gateway-tls` | `gateway-system` | `infra/` |
-| ClusterIssuers `letsencrypt`, `letsencrypt-staging`, a Secret `dns-<name>` per DNS provider | cluster / `cert-manager` | `infra/`, while `acme:` is set |
+| Gateway `public-gateway`, GatewayClass `traefik`, Secret `gateway-tls` | `gateway-system` | kate-infrastructure |
+| ClusterIssuers `letsencrypt`, `letsencrypt-staging`, a Secret `dns-<name>` per DNS provider | cluster / `cert-manager` | kate-infrastructure, while `acme:` is set in its `settings.yaml` |
 | Certificate `wildcard` (Secret `wildcard-tls`), ReferenceGrant `site-<namespace>` per site | `gateway-system` | `./kate deploy`, with `acme.wildcard` |
 | Gateway `site`, Certificate `site` (Secret `site-tls`) | the site's | `./kate manifests`, only with a `domain` |
 | HTTPRoute `media` | the site's | `./kate manifests` |

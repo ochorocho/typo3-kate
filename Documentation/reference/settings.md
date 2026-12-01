@@ -4,8 +4,10 @@ Two files hold your settings:
 
 | File | Holds | In git |
 |---|---|---|
-| `kate-global.yaml` in the repository root | the cluster: Hetzner DNS token, Let's Encrypt contact and wildcard, SSH keys, Helm values for every site | no (git-ignored), template `kate-global.example.yaml`. Before, it was called `kate.yaml`: `./kate` and `tofu` stop until you rename it |
+| `kate-global.yaml` in the repository root | the cluster: DNS providers' credentials, Let's Encrypt wildcard, where kate-infrastructure is, Helm values for every site | no (git-ignored), template `kate-global.example.yaml`. Before, it was called `kate.yaml`: `./kate` stops until you rename it |
 | `projects/<name>/kate.yaml` | one site: domain, Let's Encrypt environment, namespace, node IPs, backend admin, its Helm values | only for `projects/kate` and `projects/_example`; your own sites stay local |
+
+The cluster itself (Let's Encrypt issuers, SSH keys, OpenTofu state) has its own `settings.yaml` in [kate-infrastructure](https://git.ochorocho.dev/ochorocho/kate-infrastructure), described in its `settings.example.yaml`.
 
 Every setting is optional. Without `kate-global.yaml` the cluster runs on IP addresses with its own CA; without a site's `kate.yaml` the site gets the defaults below (and, having no domain, answers on the node IPs).
 
@@ -13,7 +15,8 @@ Every setting is optional. Without `kate-global.yaml` the cluster runs on IP add
 
 | File | Default path | Another path |
 |---|---|---|
-| `kate-global.yaml` | the repository root, next to `./kate` | `KATE_CONFIG=<path> ./kate …`. This applies to `./kate` only. OpenTofu in `infra/` always reads `../kate-global.yaml` |
+| `kate-global.yaml` | the repository root, next to `./kate` | `KATE_CONFIG=<path> ./kate …` |
+| kate-infrastructure | `../kate-infrastructure`, next to the typo3-kate checkout | `infrastructure:` in `kate-global.yaml`, or `KATE_INFRA=<path> ./kate …` (wins). `./kate` reads `kubeconfig` and the registry (`tofu output -raw registry`) from there |
 | a site's `kate.yaml` | `projects/<name>/kate.yaml` | `./kate deploy --site-config=<file>` reads the settings from `<file>` instead, e.g. one file per environment. Without a site name or `--site-dir`, the current folder is then the site. Otherwise the file is `kate.yaml` in the site's folder. To use another folder: `./kate deploy` in a folder with a `kate.yaml`, `./kate deploy --site-dir` (the current directory, with or without `kate.yaml`) or `./kate deploy --site-dir=<path>`. The site is then named after the folder, unless you pass a name: `./kate deploy <name> --site-dir=<path>` |
 
 ```sh
@@ -35,22 +38,24 @@ cp kate-global.example.yaml kate-global.yaml && chmod 600 kate-global.yaml   # i
 
 | Setting | Default | Read by | |
 |---|---|---|---|
-| `acme.email` | none | OpenTofu | contact address of the Let's Encrypt account |
-| `acme.providers.<name>` | none | OpenTofu, `./kate` | DNS providers for DNS-01, each under a name of your choice: Hetzner, Cloudflare, Route 53, DigitalOcean or RFC2136, see [DNS providers](#dns-providers). OpenTofu stores the credentials in the cluster (Secret `dns-<name>` in `cert-manager`) |
-| `acme.defaultProvider` | `hetzner`, else the only provider | OpenTofu, `./kate` | the provider for sites without `acme.provider` (needed with several providers and none called `hetzner`) |
+| `acme.providers.<name>` | none | `./kate` | DNS providers for DNS-01, each under a name of your choice: Hetzner, Cloudflare, Route 53, DigitalOcean or RFC2136, see [DNS providers](#dns-providers). The same providers go into kate-infrastructure's `settings.yaml`, which stores the credentials in the cluster (Secret `dns-<name>` in `cert-manager`) |
+| `acme.defaultProvider` | `hetzner`, else the only provider | `./kate` | the provider for sites without `acme.provider` (needed with several providers and none called `hetzner`) |
 | `acme.wildcard.domain` | none | `./kate deploy`, `status`, `dns` | one certificate for `*.<domain>`, shared by every site exactly one level below it; see [one certificate for all subdomains](../guide/public-access#one-certificate-for-all-subdomains-wildcard) |
 | `acme.wildcard.environment` | `staging` | `./kate deploy` | `staging` or `production` for the wildcard certificate |
 | `acme.wildcard.provider` | `acme.defaultProvider` | `./kate deploy`, `dns` | the DNS provider for the wildcard certificate |
-| `ssh.authorizedKeys` | `[]` | OpenTofu | more public keys for `ssh ubuntu@<node>`, added on every apply without rebuilding the VMs |
+| `infrastructure` | `../kate-infrastructure` | `./kate` | path to the kate-infrastructure checkout, relative to the typo3-kate root. `KATE_INFRA` wins |
 | `helm` | `{}` | `./kate deploy` | Helm values for every site, see [order of the Helm values](#order-of-the-helm-values) |
 
-The `acme:` section turns on the Let's Encrypt ClusterIssuers: OpenTofu creates them as long as the section exists, and every `tofu apply` then needs the providers' credentials (without them the issuers would lose their Secrets and no certificate would renew). `domain` and `acme.environment` belong in each site's `kate.yaml`, not here.
+The Let's Encrypt ClusterIssuers come from the `acme:` section of kate-infrastructure's `settings.yaml`: OpenTofu creates them as long as that section exists, and every `tofu apply` then needs the providers' credentials. `./kate` needs the same providers here, so with Let's Encrypt the credentials are in both files. `domain` and `acme.environment` belong in each site's `kate.yaml`, not here.
+
+`ssh:` and `state:` are no longer read here: they moved to kate-infrastructure's `settings.yaml` (see its `settings.example.yaml`).
 
 ### Full example
 
 ```yaml
+infrastructure: ../kate-infrastructure
+
 acme:
-  email: you@example.com
   defaultProvider: hetzner
   providers:
     hetzner:
@@ -63,10 +68,6 @@ acme:
     domain: example.com             # *.example.com for shop.example.com, blog.example.com, …
     environment: production         # staging while you try things out
     provider: hetzner
-
-ssh:
-  authorizedKeys:
-    - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... you@laptop"
 
 helm:                               # every site
   typo3:
@@ -98,7 +99,7 @@ helm:
 
 This applies to every `./kate` command that reads the site (`deploy`, `status`, `password`, `logs`, …), so set the variables on your machine too. It also applies to the file given with `--site-config`. Only values are expanded, not keys. A value written with a variable is always a string. `./kate`'s own switches accept that, e.g. `nodeIPs: ${NODE_IPS:-false}`. Helm values that must be a number or a boolean, e.g. `replicaCount`, don't: write those without a variable. Keep secrets out anyway: the file goes into the image as written.
 
-`kate-global.yaml` is read as written, without variables: OpenTofu reads it too, and wouldn't expand them.
+`kate-global.yaml` is read as written, without variables.
 
 | Setting | Default | |
 |---|---|---|
@@ -173,7 +174,7 @@ helm:
 
 The cluster isn't reachable from the internet, so Let's Encrypt can't check a site over HTTP; cert-manager proves the domain with a TXT record at its DNS provider instead (DNS-01). Each provider in `acme.providers` gets its credentials into a Secret in `cert-manager` and a solver in both ClusterIssuers (`letsencrypt`, `letsencrypt-staging`) for Certificates labelled `typo3-kate/dns-provider: <name>`; `./kate deploy` sets that label from the site's `acme.provider`. The default provider also takes Certificates without a label, such as those from before `acme.providers`.
 
-The domain must be in a zone that the credentials may edit. After adding or changing a provider, run `tofu apply` in `infra/`, then `./kate deploy` the sites that use it.
+The domain must be in a zone that the credentials may edit. Add or change a provider in both `kate-global.yaml` and kate-infrastructure's `settings.yaml`, run `tofu apply` in kate-infrastructure, then `./kate deploy` the sites that use it.
 
 | `type` | Settings | Credentials |
 |---|---|---|
@@ -209,11 +210,11 @@ acme:
       tsigSecret: "…"
 ```
 
-`tofu apply` refuses a provider without a known `type`, one with missing settings (and names them), and several providers without `defaultProvider` when none is called `hetzner`. `./kate deploy` refuses a site whose `acme.provider` isn't defined.
+`tofu apply` in kate-infrastructure refuses a provider without a known `type`, one with missing settings (and names them), and several providers without `defaultProvider` when none is called `hetzner`. `./kate deploy` refuses a site whose `acme.provider` isn't defined.
 
 `./kate dns` creates the wildcard DNS record only at Hetzner; with another provider for the wildcard, create the A record `*.<domain>` there yourself.
 
-Other providers (deSEC, INWX, OVH, Gandi, …) exist as cert-manager webhooks like Hetzner's; adding one means a solver type in `infra/dns.tf` and its webhook chart in `infra/templates/cert-manager.yaml.tftpl`.
+Other providers (deSEC, INWX, OVH, Gandi, …) exist as cert-manager webhooks like Hetzner's; adding one means a solver type in kate-infrastructure's `dns.tf` and its webhook chart in `templates/cert-manager.yaml.tftpl`.
 
 ## Order of the Helm values
 
@@ -228,8 +229,8 @@ Lists are replaced, not merged: to change one option of the messenger command, g
 
 ## Not in these files
 
-- the host and VM sizes: `infra/*.tfvars` (see [Variables](./variables))
+- the host and VM sizes: the `*.tfvars` in kate-infrastructure (see its [Variables](https://git.ochorocho.dev/ochorocho/kate-infrastructure/-/blob/main/docs/variables.md))
 - what the PHP runtime contains: `docker/base.Dockerfile`, published as `ghcr.io/ochorocho/typo3-kate-base:<version>`
 - passwords and keys of a site: generated by `./kate deploy` into the site's Secrets (`./kate password <name>` shows the backend login)
 - saved certificate copies: `~/.local/state/typo3-kate/certificates/` (`./kate certificates`) and the namespace `typo3-kate-certificates` in the cluster
-- environment variables of `./kate`: `KATE_CONFIG` (`kate-global.yaml` somewhere else), `KUBECONFIG`, `REGISTRY` (then tofu isn't needed), `RELEASE`, `IMAGE_TAG` (default: the site's git commit). A site outside `projects/`: `./kate deploy --site-dir` (the current directory) or `--site-dir=<path>` (see [Deploy from GitLab CI](../guide/gitlab-ci))
+- environment variables of `./kate`: `KATE_CONFIG` (`kate-global.yaml` somewhere else), `KATE_INFRA` (the kate-infrastructure checkout), `KUBECONFIG` (default `<infrastructure>/kubeconfig`), `REGISTRY` (default `tofu -chdir=<infrastructure> output -raw registry`; set, tofu isn't needed), `RELEASE`, `IMAGE_TAG` (default: the site's git commit). A site outside `projects/`: `./kate deploy --site-dir` (the current directory) or `--site-dir=<path>` (see [Deploy from GitLab CI](../guide/gitlab-ci))

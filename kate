@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # typo3-kate: deploy, create, inspect and remove the TYPO3 sites in projects/
-# on the libvirt cluster from infra/. Asks (with gum) for whatever is missing
+# on the libvirt cluster from kate-infrastructure. Asks (with gum) for whatever is missing
 # on the command line; with every argument given it asks nothing.
 #
 #   ./kate                                   menu
@@ -24,14 +24,16 @@
 #   ./kate values <site-url> [--hostname <domain>] [--node-ips]       (CI)
 #   ./kate manifests [--hostname <domain> --issuer <issuer>] [--node-ips]  (CI)
 #   ./kate autocomplete [bash|zsh] [--print]   tab completion for your shell
-#   ./kate state                               infra/'s state in GitLab (state.gitlab)
 #
 # Settings: projects/<site>/kate.yaml (domain, acme.environment, namespace,
 #           nodeIPs, solr:, keycloak:, helm:), ./kate-global.yaml (git-ignored, cluster-wide)
-# Env:      KUBECONFIG (default infra/kubeconfig), REGISTRY (default: tofu
-#           output; when set, tofu is not needed), RELEASE (typo3),
+# Cluster:  the kate-infrastructure checkout (infrastructure: in ./kate-global.yaml,
+#           default ../kate-infrastructure)
+# Env:      KUBECONFIG (default <infrastructure>/kubeconfig), REGISTRY (default: its
+#           tofu output; when set, tofu is not needed), RELEASE (typo3),
 #           IMAGE_TAG (default: the site's git commit or the time),
-#           KATE_CONFIG (the cluster-wide settings, default ./kate-global.yaml)
+#           KATE_CONFIG (the cluster-wide settings, default ./kate-global.yaml),
+#           KATE_INFRA (the kate-infrastructure checkout, wins over infrastructure:)
 set -euo pipefail
 
 # Through a symlink too (/usr/local/bin/kate in the CI image)
@@ -237,14 +239,28 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# infra_dir: the kate-infrastructure checkout that created the cluster. KATE_INFRA,
+# else infrastructure: in ./kate-global.yaml (relative to this repository), else
+# ../kate-infrastructure next to it.
+infra_dir() {
+  local dir="${KATE_INFRA:-}"
+  [ -n "${dir}" ] || [ ! -f "${KATE_FILE}" ] || dir="$(yq -r '.infrastructure // ""' "${KATE_FILE}")"
+  dir="${dir:-../kate-infrastructure}"
+  [[ "${dir}" == /* ]] || dir="${ROOT}/${dir}"
+  echo "${dir}"
+}
+
 connect() {
-  export KUBECONFIG="${KUBECONFIG:-${ROOT}/infra/kubeconfig}"
-  [ -f "${KUBECONFIG}" ] || fail "no kubeconfig at ${KUBECONFIG} (run tofu apply in infra/)"
+  local infra
+  infra="$(infra_dir)"
+  export KUBECONFIG="${KUBECONFIG:-${infra}/kubeconfig}"
+  [ -f "${KUBECONFIG}" ] \
+    || fail "no kubeconfig at ${KUBECONFIG}: run tofu apply in kate-infrastructure, set infrastructure: in ./kate-global.yaml to its checkout, or set KUBECONFIG"
   [ -n "${REGISTRY:-}" ] || need tofu
   # tofu prints "No outputs found" to stdout (and exits 0) for a state without a cluster
-  REGISTRY="${REGISTRY:-$(tofu -chdir="${ROOT}/infra" output -raw registry 2>/dev/null || true)}"
+  REGISTRY="${REGISTRY:-$(tofu -chdir="${infra}" output -raw registry 2>/dev/null || true)}"
   [[ "${REGISTRY}" =~ ^[A-Za-z0-9.-]+:[0-9]+$ ]] \
-    || fail "no cluster in infra/'s state (tofu output registry is empty): run tofu apply in infra/, or set REGISTRY=<master-ip>:30500"
+    || fail "no cluster in ${infra}'s state (tofu output registry is empty): run tofu apply there, or set REGISTRY=<master-ip>:30500"
   MASTER_IP="${REGISTRY%%:*}"
   WORK_DIR="$(mktemp -d)"
   # macOS may block kubectl/helm from the VM subnet (Local Network privacy)
@@ -274,7 +290,7 @@ secret_value() { k get secret "$1" -o jsonpath="{.data.$2}" | base64 -d; }
 
 # --- values: Helm values from a site's URL and domain ----------------------------
 #   --hostname <domain>  the site's own Gateway "site" (manifests), routes for this host only
-#   --node-ips           also infra's public-gateway (https listener, node IPs), any host
+#   --node-ips           also the cluster's public-gateway (https listener, node IPs), any host
 # Without either: public-gateway only, for any host.
 cmd_values() {
   local usage="Usage: ./kate values <site-url> [--hostname <domain>] [--node-ips]"
@@ -311,9 +327,9 @@ cmd_values() {
 # --- manifests: the per-site routing, applied into the site's namespace ------------
 #  - Gateway "site": one HTTPS listener for the domain. Every Gateway on port
 #    8443 lands on Traefik's websecure entrypoint; Traefik picks the
-#    certificate by SNI, so sites never touch infra's public-gateway.
+#    certificate by SNI, so sites never touch the cluster's public-gateway.
 #  - Certificate "site": Let's Encrypt for the domain (secret site-tls), via
-#    the ClusterIssuers from infra/templates/acme.yaml.tftpl
+#    the ClusterIssuers from kate-infrastructure's templates/acme.yaml.tftpl
 #  - HTTPRoute "media": /media/ -> Garage, attached like the chart's route
 # With --certificate-ref <namespace>/<secret> instead of --issuer the listener
 # uses that Secret (the wildcard certificate in gateway-system, allowed by a
@@ -872,7 +888,7 @@ YAML
   echo >&2
   k get pods -o wide >&2
   local where="${site_url}/"
-  [ "${NODE_IPS}" = false ] || [ -z "${DOMAIN}" ] || where="${where}   (every node IP works too; trust infra/cluster-ca.crt for those)"
+  [ "${NODE_IPS}" = false ] || [ -z "${DOMAIN}" ] || where="${where}   (every node IP works too; trust the cluster CA, cluster-ca.crt in kate-infrastructure)"
   echo >&2
   gum style --border rounded --padding "0 1" >&2 \
     "TYPO3:    ${where}" \
@@ -1106,7 +1122,8 @@ wildcard_from_cluster() {
 }
 
 # --- DNS providers ----------------------------------------------------------------------
-# acme.providers in ./kate-global.yaml, rendered into the ClusterIssuers by infra/dns.tf.
+# acme.providers in ./kate-global.yaml, rendered into the ClusterIssuers by kate-infrastructure's dns.tf
+# (from its own settings.yaml, which needs the same providers).
 # A Certificate labelled typo3-kate/dns-provider=<name> uses that provider; the
 # default one (same rule as dns.tf) also takes Certificates without a label.
 # dns_providers: their names
@@ -2099,7 +2116,7 @@ _kate() {
     [ "${site}" = kate ] || deployable="${deployable} ${site}"
   done
   if [ "${COMP_CWORD}" -eq 1 ]; then
-    words="deploy new status logs password garage solr certificates reprocess composer dns remove values manifests state autocomplete help"
+    words="deploy new status logs password garage solr certificates reprocess composer dns remove values manifests autocomplete help"
   else
     case "${cmd}:${prev}" in
       new:--acme) words="staging production" ;;
@@ -2163,7 +2180,6 @@ _kate() {
       'remove:remove a site from the cluster'
       'values:Helm values of a site (CI)'
       'manifests:Gateway, certificate and media route of a site (CI)'
-      'state:keep the OpenTofu state in GitLab (state.gitlab)'
       'autocomplete:install this tab completion'
       'help:usage'
     )
@@ -2242,41 +2258,14 @@ cmd_autocomplete() {
   [ "${shell}" = zsh ] || note "macOS: bash login shells read ~/.bash_profile; source ~/.bashrc from there if needed"
 }
 
-# state: infra/'s OpenTofu state in the GitLab project state.gitlab of
-# ./kate-global.yaml. Writes infra/backend.tf (git-ignored) and runs
-# glab opentofu init, which offers to copy an existing local state over.
-cmd_state() {
-  [ $# -eq 0 ] || fail "Usage: ./kate state"
-  need glab tofu yq
-  [ -f "${KATE_FILE}" ] || fail "no ${KATE_FILE}: set state.gitlab there (see kate-global.example.yaml)"
-  local url name host
-  url="$(yq -r '.state.gitlab // ""' "${KATE_FILE}")"
-  name="$(yq -r '.state.name // ""' "${KATE_FILE}")"
-  name="${name:-kate}"
-  [[ "${url}" == https://*/*/* ]] \
-    || fail "state.gitlab in ${KATE_FILE} must be the project's URL, e.g. https://gitlab.com/<group>/<project> (is: ${url:-unset})"
-  host="${url#https://}"
-  host="${host%%/*}"
-  glab auth status --hostname "${host}" >/dev/null 2>&1 \
-    || fail "glab is not logged in to ${host}: glab auth login --hostname ${host}"
-  cat > "${ROOT}/infra/backend.tf" <<'TF'
-# Written by ./kate state for state.gitlab in ../kate-global.yaml (git-ignored)
-terraform {
-  backend "http" {}
-}
-TF
-  step "infra/'s state: ${name} in ${url}"
-  glab opentofu init "${name}" -R "${url}" -d "${ROOT}/infra" -- -migrate-state
-}
-
 # --- main ------------------------------------------------------------------------------
-usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 
 command="${1:-}"
 [ $# -eq 0 ] || shift
 if [ -z "${command}" ]; then
   interactive || { usage; exit 1; }
-  command="$(gum choose --header "typo3-kate" deploy new status logs password garage solr certificates reprocess dns remove state autocomplete help)"
+  command="$(gum choose --header "typo3-kate" deploy new status logs password garage solr certificates reprocess dns remove autocomplete help)"
 fi
 case "${command}" in
   deploy) cmd_deploy "$@" ;;
@@ -2295,7 +2284,6 @@ case "${command}" in
   manifests) cmd_manifests "$@" ;;
   __wait-certificate) cmd_wait_certificate "$@" ;;   # internal, run under a spinner
   autocomplete) cmd_autocomplete "$@" ;;
-  state) cmd_state "$@" ;;
   help | -h | --help) usage ;;
   *) usage; exit 1 ;;
 esac

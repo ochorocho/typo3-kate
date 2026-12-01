@@ -40,6 +40,6 @@ Thumbs.db
 /.ddev/k3s/output/
 /.ddev/k3s/images/
 
-# Editor swap files (may hold unsaved secrets, e.g. from infra/.env)
+# Editor swap files (may hold unsaved secrets, e.g. from kate-global.yaml)
 *.swp
 *.swo

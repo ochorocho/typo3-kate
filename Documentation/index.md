@@ -67,4 +67,4 @@ How the pieces fit together: [How it works](/reference/architecture) and [TYPO3 
 
 ## Setting up the cluster
 
-The cluster itself is a one-time step: OpenTofu creates three Ubuntu VMs (one master, two workers), installs k3s and the platform above, and writes a kubeconfig. It runs on an Apple Silicon Mac, an Odroid H2 with KVM, or a Raspberry Pi 5 (prepared, untested). Start with [Getting started](/guide/getting-started).
+The cluster itself is a one-time step, in a separate repository, [kate-infrastructure](https://git.ochorocho.dev/ochorocho/kate-infrastructure): OpenTofu creates three Ubuntu VMs (one master, two workers), installs k3s and the platform above, and writes a kubeconfig. It runs on an Apple Silicon Mac, an Odroid H2 with KVM, or a Raspberry Pi 5 (prepared, untested). Start with [Getting started](/guide/getting-started).

@@ -18,7 +18,7 @@ Trust the CA once, and the browser stops warning:
 
 ```sh
 # macOS: trust the cluster CA once (asks for your password)
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain infra/cluster-ca.crt
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ../kate-infrastructure/cluster-ca.crt
 ```
 
 Firefox has its own certificate store: Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import.
@@ -45,7 +45,7 @@ projects/<name>/
 
 Only `projects/_example` (the template) and `projects/kate` are part of this repository. Every other folder in `projects/` is git-ignored, so your own sites stay local, for example as a git repository of their own cloned into `projects/<name>/`. `./kate deploy` doesn't care either way.
 
-Shared by all sites, in the repository root: `packages/` (`k8s-health`, `k8s-starter`), `config/system/` (the cluster glue: all configuration from environment variables), `docker/`, `k8s/` and `infra/`. The image build replaces a site's own `config/system/`, e.g. the one a DDEV project brings, except its `additional.php` (see below).
+Shared by all sites, in the repository root: `packages/` (`k8s-health`, `k8s-starter`), `config/system/` (the cluster glue: all configuration from environment variables), `docker/` and `k8s/`. The image build replaces a site's own `config/system/`, e.g. the one a DDEV project brings, except its `additional.php` (see below).
 
 Settings of one site go in its own `config/system/additional.php`. The image build keeps that file instead of the shared one and adds the shared one's ending to the image's copy:
 
@@ -102,7 +102,7 @@ Full examples of both files: [Settings](../reference/settings).
 
 `./kate new` creates `packages/` for the site's own extensions, adds the path repository `packages/*` to its `composer.json` (an extension in `packages/<name>/` is then installed with `./kate composer <site> require <vendor/name>:@dev`), copies `composer.json`, `composer.lock` and `config/sites/` from an existing site (`--from <site>`, asked for when there are several) and writes `projects/shop/kate.yaml` from the template with the domain, the Let's Encrypt environment and, if it differs from the name, the namespace. `--node-ips` lets the site answer on the node IPs instead; without a domain it always does. `--garage-ui` switches on [Garage's web admin](#garage-ui) (`garage.ui: true`); it is off by default, and asked for when run in a terminal (`--no-garage-ui` doesn't ask). Edit `composer.json` and the `helm:` section afterwards as needed (`./kate composer <site> update` rewrites the lock file).
 
-The domain needs an A record pointing at your public IP and must be in a Hetzner DNS zone the token may edit (see [Public domain & Let's Encrypt](./public-access#another-site)). Folders starting with `_` (like `_example`) are templates and are skipped by `--all`. Check the memory first: [Odroid H2 host](./odroid#several-sites).
+The domain needs an A record pointing at your public IP and must be in a Hetzner DNS zone the token may edit (see [Public domain & Let's Encrypt](./public-access#another-site)). Folders starting with `_` (like `_example`) are templates and are skipped by `--all`. Check the memory first: [Odroid H2 host](https://git.ochorocho.dev/ochorocho/kate-infrastructure/-/blob/main/docs/odroid.md#several-sites).
 
 ### Composer
 
@@ -118,7 +118,7 @@ Plain `composer` in the site's folder works too, if your PHP fits the site: TYPO
 
 ## Deploy
 
-Requirements: a cluster from `infra/` (`tofu apply`), plus [`gum`](https://github.com/charmbracelet/gum), `docker`, `kubectl`, `helm`, `jq`, `yq`, `openssl` and `tofu` on your machine.
+Requirements: a cluster from [kate-infrastructure](https://git.ochorocho.dev/ochorocho/kate-infrastructure) (`tofu apply`), plus [`gum`](https://github.com/charmbracelet/gum), `docker`, `kubectl`, `helm`, `jq`, `yq`, `openssl` and `tofu` on your machine.
 
 ```sh
 ./kate                      # menu: deploy, new, status, remove
@@ -375,7 +375,7 @@ kubectl -n typo3 exec deploy/typo3-backend -- vendor/bin/typo3 cache:flush
 kubectl -n typo3 get hpa
 ```
 
-The frontend scales between 2 and 4 pods with CPU load (`frontend.autoscaling` in `k8s/values/cluster.yaml`). For more than 4, also raise the worker memory in `infra/`.
+The frontend scales between 2 and 4 pods with CPU load (`frontend.autoscaling` in `k8s/values/cluster.yaml`). For more than 4, also raise the worker memory in kate-infrastructure.
 
 ## Start over
 

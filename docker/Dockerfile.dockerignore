@@ -14,8 +14,7 @@ ddev-k3s/
 *.sql
 *.sql.gz
 build/
-# typo3-kate: cluster infrastructure, docs and deploy tooling never enter the image
-infra/
+# typo3-kate: docs and deploy tooling never enter the image
 Documentation/
 k8s/
 IMPLEMENTATION_PLAN.md

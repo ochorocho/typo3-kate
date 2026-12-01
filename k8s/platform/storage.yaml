@@ -13,7 +13,7 @@ metadata:
   name: typo3-fileadmin
 spec:
   accessModes: ["ReadWriteMany"]
-  storageClassName: nfs                # infra/: NFS export on the master
+  storageClassName: nfs                # kate-infrastructure: NFS export on the master
   resources:
     requests:
       storage: 10Gi

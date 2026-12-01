@@ -19,7 +19,7 @@ The TYPO3 layer is taken from [bmack/typo3-k8s-starter](https://github.com/bmack
 | `k8s/platform/valkey.yaml` | from `examples/valkey`: cache limited to 256 MB |
 | `k8s/platform/storage.yaml` | from `examples/storage`: StorageClass `nfs` |
 | `k8s/platform/garage.yaml` | new: Garage v2.6 single node for storage 2. TYPO3 reaches its S3 API through the chart's own NetworkPolicy (`networkPolicy.extraEgress` in `k8s/values/cluster.yaml`); the `/media/` route comes from `./kate manifests` |
-| `infra/templates/gateway.yaml.tftpl` | from `examples/gateway`: Traefik's Gateway API provider, `public-gateway` for the node IPs with a certificate from the cluster CA. Sites with a domain get their own Gateway and cert-manager certificate |
+| `templates/gateway.yaml.tftpl` in kate-infrastructure | from `examples/gateway`: Traefik's Gateway API provider, `public-gateway` for the node IPs with a certificate from the cluster CA. Sites with a domain get their own Gateway and cert-manager certificate |
 | `docker/Dockerfile` | FrankenPHP 1 image (UID 1000, port 8080, read-only filesystem) on the prebuilt runtime base (`docker/base.Dockerfile`, Debian 13, `ghcr.io/ochorocho/typo3-kate-base:<php>` with ImageMagick 7 or `:<php>-imgproxy` without image tools, PHP 8.5 or 8.4), plus the `prepare-settings.php` step. Built per site with `--build-arg PROJECT=<name>`: keeps the repository layout under `/src` so `../../packages/*` resolves, copies path packages instead of symlinking them, adds the shared `config/system/`, and refuses a site with its own `config/system/` |
 | `k8s/values/cluster.yaml` | from `values/production.yaml`: our hosts, Secret, services, volumes, Mercure on |
 | `k8s/charts/typo3/` | messenger worker on by default; optional Mercure hub (`mercure.enabled`) with its route under `/.well-known/mercure` and NetworkPolicy |
@@ -34,7 +34,7 @@ The TYPO3 layer is taken from [bmack/typo3-k8s-starter](https://github.com/bmack
 | `docker/prepare-settings.php` | brings `settings.php` up to date at build time, see below |
 | `packages/k8s-health` (extended) | besides the probes: Valkey, messenger worker (heartbeats in `tx_k8shealth_messenger_worker`) and queue in the backend's System Information menu |
 
-## Platform (set up by `infra/`)
+## Platform (set up by kate-infrastructure)
 
 A request, and where the site's data lives:
 
@@ -113,7 +113,7 @@ Requests of one site, on the two workers (6 GiB each):
 | Mercure | 20m | 32 Mi |
 | **total** | **1.32 CPU** | **≈ 3.5 GiB** |
 
-Headlamp, the operators and the platform components come on top. How many sites fit: [Odroid H2 host](../guide/odroid#several-sites).
+Headlamp, the operators and the platform components come on top. How many sites fit: [Odroid H2 host](https://git.ochorocho.dev/ochorocho/kate-infrastructure/-/blob/main/docs/odroid.md#several-sites).
 
 ## Not done yet
 

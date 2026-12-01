@@ -5,7 +5,7 @@
 
 A 3-node Kubernetes cluster on your own machine, running one or more TYPO3 v15 sites.
 
-- **`infra/`**: OpenTofu creates three Ubuntu VMs on libvirt (1 master, 2 workers) and installs k3s, the Headlamp dashboard, an image registry, shared NFS storage, Gateway API routing and the MariaDB operator. Works on an Apple Silicon Mac (QEMU + Hypervisor.framework) and on an Odroid H2 (KVM); a Raspberry Pi 5 configuration is prepared but not yet tested on hardware.
+- **Cluster: [kate-infrastructure](https://git.ochorocho.dev/ochorocho/kate-infrastructure)** (separate repository): OpenTofu creates three Ubuntu VMs on libvirt (1 master, 2 workers) and installs k3s, the Headlamp dashboard, an image registry, shared NFS storage, Gateway API routing and the MariaDB operator. Works on an Apple Silicon Mac (QEMU + Hypervisor.framework) and on an Odroid H2 (KVM); a Raspberry Pi 5 configuration is prepared but not yet tested on hardware.
 - **TYPO3:** the production image, Helm chart and configuration from [Benni Mack's typo3-k8s-starter](https://github.com/bmack/typo3-k8s-starter), deployed with MariaDB, Valkey, S3 (Garage) and shared storage inside the cluster. Each site is a folder in `projects/` with its own namespace, image, domain and certificate.
 
 📖 **Documentation:** https://ochorocho.github.io/typo3-kate/
@@ -22,14 +22,17 @@ brew services start libvirt
 sudo brew services start socket_vmnet     # run in a normal terminal, it asks for your password
 ```
 
-**2. Create the cluster** (about 10 minutes the first time):
+**2. Create the cluster** (about 10 minutes the first time), with [kate-infrastructure](https://git.ochorocho.dev/ochorocho/kate-infrastructure) cloned next to this repository:
 
 ```sh
-cd infra
+git clone https://git.ochorocho.dev/ochorocho/kate-infrastructure.git ../kate-infrastructure
+cd ../kate-infrastructure
 tofu init
 tofu apply -var-file=macos.tfvars -parallelism=1
-cd ..
+cd -
 ```
+
+`./kate` finds the cluster through that checkout (`infrastructure:` in `kate-global.yaml` if it is elsewhere).
 
 **3. Deploy TYPO3** (about 5 minutes the first time):
 
@@ -50,13 +53,13 @@ The certificate comes from a CA that `tofu apply` creates for the cluster. Until
 
 ```sh
 # macOS: trust the cluster CA once (asks for your password)
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain infra/cluster-ca.crt
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ../kate-infrastructure/cluster-ca.crt
 ```
 
 ```sh
-export KUBECONFIG=$PWD/infra/kubeconfig
-./kate password kate                                                         # backend user and password (--copy: clipboard)
-infra/scripts/dashboard-token.sh 192.168.105.200                                            # dashboard token
+export KUBECONFIG=$PWD/../kate-infrastructure/kubeconfig
+./kate password kate                                            # backend user and password (--copy: clipboard)
+../kate-infrastructure/scripts/dashboard-token.sh 192.168.105.200   # dashboard token
 ```
 
 > **"no route to host"?** macOS blocks local network access per app. Allow your terminal and browser under
@@ -69,15 +72,16 @@ sudo apt install -y qemu-kvm libvirt-daemon-system genisoimage
 sudo usermod -aG libvirt,kvm "$USER"      # log out and back in
 # install OpenTofu, Docker, helm, jq, yq and gum
 
-cd infra && tofu init && tofu apply -var-file=odroid.tfvars && cd ..
+git clone https://git.ochorocho.dev/ochorocho/kate-infrastructure.git ../kate-infrastructure
+(cd ../kate-infrastructure && tofu init && tofu apply -var-file=odroid.tfvars)
 ./kate deploy kate
 ```
 
-The site is then on https://10.17.3.10/ (CA in `infra/cluster-ca.crt`). To reach it from other machines, put the VMs on your LAN: see [Odroid H2 host](https://ochorocho.github.io/typo3-kate/guide/odroid).
+The site is then on https://10.17.3.10/ (CA in `../kate-infrastructure/cluster-ca.crt`). To reach it from other machines, put the VMs on your LAN: see [Odroid H2 host](https://git.ochorocho.dev/ochorocho/kate-infrastructure/-/blob/main/docs/odroid.md).
 
 ## Raspberry Pi 5 (prepared, untested)
 
-`infra/raspberrypi5.tfvars` targets an 8 GB Pi 5 with Ubuntu Server: KVM guests with GICv2 (the Pi's interrupt controller) and UEFI from `qemu-efi-aarch64`. The host needs a 4K-page kernel. See [Raspberry Pi 5 host](https://ochorocho.github.io/typo3-kate/guide/raspberry-pi5).
+kate-infrastructure's `raspberrypi5.tfvars` targets an 8 GB Pi 5 with Ubuntu Server: KVM guests with GICv2 (the Pi's interrupt controller) and UEFI from `qemu-efi-aarch64`. The host needs a 4K-page kernel. See [Raspberry Pi 5 host](https://git.ochorocho.dev/ochorocho/kate-infrastructure/-/blob/main/docs/raspberry-pi5.md).
 
 ## Everyday commands
 
@@ -96,7 +100,7 @@ The site is then on https://10.17.3.10/ (CA in `infra/cluster-ca.crt`). To reach
 ./kate autocomplete                                # tab completion for zsh or bash (once)
 helm -n typo3 rollback typo3 <revision>              # go back to an earlier release
 ./kate logs kate frontend -f                         # logs (also: backend, migrations, mariadb, …)
-cd infra && tofu destroy -var-file=macos.tfvars -parallelism=1 -var allow_data_loss=true   # remove everything, ALL site data too
+(cd ../kate-infrastructure && tofu destroy -var-file=macos.tfvars -parallelism=1 -var allow_data_loss=true)   # remove everything, ALL site data too
 ```
 
 To deploy a site from its own repository with GitLab CI, use the image `ghcr.io/ochorocho/typo3-kate-ci`: see [Deploy from GitLab CI](https://ochorocho.github.io/typo3-kate/guide/gitlab-ci).
@@ -107,7 +111,6 @@ To deploy a site from its own repository with GitLab CI, use the image `ghcr.io/
 projects/<name>/       one TYPO3 site each: kate.yaml, composer.json/.lock, config/sites/
 ├── kate/              the kate site (namespace typo3, kate.ochorocho.dev)
 └── _example/          template for a new site (folders starting with _ are skipped)
-infra/                 OpenTofu: VMs, k3s and the cluster platform
 kate                   ./kate deploy | new | status | remove (gum menu without arguments)
 k8s/                   everything that runs on the cluster
 ├── charts/typo3/      Helm chart (from typo3-k8s-starter)

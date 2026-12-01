@@ -1,13 +1,21 @@
 # Files
 
+## Cluster (kate-infrastructure)
+
+The OpenTofu code is a separate repository, [kate-infrastructure](https://git.ochorocho.dev/ochorocho/kate-infrastructure), cloned next to typo3-kate:
+
 ```
-infra/
+kate-infrastructure/
 ├── versions.tf                    OpenTofu and provider versions, provider setup
-├── variables.tf                   all settings (see Variables)
+├── variables.tf                   all settings (see its docs/variables.md)
 ├── main.tf                        pool, images, network, cloud-init, VMs, readiness
-├── outputs.tf                     IPs, SSH commands, dashboard URL, kubeconfig
+├── dns.tf                         DNS-01 providers for the Let's Encrypt ClusterIssuers
+├── kate.tf                        reads settings.yaml
+├── outputs.tf                     IPs, SSH commands, dashboard URL, kubeconfig, registry
 ├── macos.tfvars                   preset: Apple Silicon + socket_vmnet
 ├── odroid.tfvars                  preset: Odroid H2, NAT or bridge
+├── raspberrypi5.tfvars            preset: Raspberry Pi 5, bridge
+├── settings.example.yaml          template for settings.yaml (git-ignored): acme, ssh, state
 ├── templates/
 │   ├── user-data.yaml.tftpl       cloud-init: user, packages, /etc/hosts, k3s config + install,
 │   │                              registry mirror, NFS export, master manifests
@@ -23,8 +31,11 @@ infra/
 ├── scripts/
 │   ├── wait-for-cluster.sh        waits for the nodes, writes kubeconfig
 │   ├── push-manifests.sh          copies the platform manifests to the master, waits for them
+│   ├── authorized-keys.sh         extra SSH keys from settings.yaml on every node
+│   ├── state.sh                   keeps the OpenTofu state in a GitLab project
 │   └── dashboard-token.sh         prints the dashboard login token
-└── README.md                      short version of this documentation
+├── docs/                          host pages (macOS, Odroid, Raspberry Pi 5), variables
+└── README.md
 ```
 
 Generated, and ignored by git:
@@ -32,10 +43,12 @@ Generated, and ignored by git:
 | File | Contents |
 |---|---|
 | `.terraform/` | downloaded providers |
-| `terraform.tfstate*` | OpenTofu state, **including the k3s token, the CA's private key and the DNS token** |
+| `terraform.tfstate*` | OpenTofu state (unless it is kept in GitLab), **including the k3s token, the CA's private key and the DNS token** |
 | `kubeconfig` | admin credentials for the cluster |
 | `cluster-ca.crt` | the cluster CA (public). Trust it to avoid browser warnings |
 | `.manifests/` | rendered platform manifests, **including the Gateway key and the DNS token** |
+| `settings.yaml` | your settings, **including the DNS credentials** |
+| `backend.tf` | written by `scripts/state.sh` for the GitLab state |
 
 `.terraform.lock.hcl` pins the exact provider builds. Commit it.
 
@@ -70,7 +83,7 @@ k8s/                           everything that runs on the cluster
 ├── platform/                  MariaDB, Valkey, Garage (S3), RWX volumes, per site namespace
 │   └── optional/keycloak.yaml Keycloak's database in the site's MariaDB (keycloak.enabled only)
 └── bootstrap.sql              first pages for an empty database
-kate-global.example.yaml       template for kate-global.yaml (git-ignored): ACME token, SSH keys, helm: for every site
+kate-global.example.yaml       template for kate-global.yaml (git-ignored): DNS providers, wildcard, infrastructure:, helm: for every site
 LICENSE-typo3-k8s-starter      MIT license of the upstream project
 .github/workflows/ci.yml       lint (PHP, shell, Helm, kubeconform), OpenTofu, base images + site image + smoke test
 .github/workflows/base-image.yml  publishes the base image for PHP 8.5 and 8.4 (amd64, arm64): on change and weekly
@@ -87,7 +100,7 @@ Documentation/
 ├── .vitepress/config.mts   site config, navigation
 ├── index.md                start page
 ├── guide/                  how-to pages
-└── reference/              variables, architecture, files
+└── reference/              settings, architecture, files
 ```
 
 ```sh

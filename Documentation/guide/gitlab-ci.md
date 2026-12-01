@@ -28,13 +28,13 @@ Set them under **Settings → CI/CD → Variables**. Mark the secret ones *Maske
 
 | Variable | Type | Value |
 |---|---|---|
-| `KUBECONFIG` | File | `infra/kubeconfig` from `tofu apply` |
-| `REGISTRY` | Variable | `<master-ip>:30500`, the cluster registry (`tofu output -raw registry`). When it is set, the job doesn't need tofu or infra/'s state |
+| `KUBECONFIG` | File | `kubeconfig` from `tofu apply` in kate-infrastructure |
+| `REGISTRY` | Variable | `<master-ip>:30500`, the cluster registry (`tofu output -raw registry`). When it is set, the job doesn't need tofu or kate-infrastructure |
 | `KATE_CONFIG` | File | optional: `kate-global.yaml` with the DNS provider tokens. Needed for a site with its own certificate. Without it, a site under the cluster's wildcard certificate uses that one. Any path works, e.g. `ci/kate-global.yaml` for a file in the repository without secrets |
 | `COMPOSER_AUTH` | Variable (masked) | optional: logins for private Composer repositories, the content of an `auth.json` (e.g. `{"http-basic":{"example.com":{"username":"…","password":"…"}}}`). The image build gets it as a BuildKit secret, so it is in no image layer |
 | `IMAGE_TAG` | Variable | optional: the image tag. Default: the site repository's commit. The release always uses the digest |
 
-The runner has to reach the master on port 6443 (Kubernetes API) and 30500 (registry, plain HTTP). If it can't reach the API, `./kate` tries an SSH tunnel as `ubuntu@<master-ip>`. That only works with a key the nodes accept (`ssh.authorizedKeys` in `kate-global.yaml`) and a running ssh-agent in the job.
+The runner has to reach the master on port 6443 (Kubernetes API) and 30500 (registry, plain HTTP). If it can't reach the API, `./kate` tries an SSH tunnel as `ubuntu@<master-ip>`. That only works with a key the nodes accept (`ssh:` in kate-infrastructure's `settings.yaml`) and a running ssh-agent in the job.
 
 ## .gitlab-ci.yml
 
@@ -112,7 +112,7 @@ stages:
     DOCKER_CERT_PATH: /certs/client
     DOCKER_TLS_VERIFY: "1"
     # Set as CI/CD variables, not here:
-    #   KUBECONFIG   (File)  infra/kubeconfig
+    #   KUBECONFIG   (File)  kubeconfig from kate-infrastructure
     #   REGISTRY             <master-ip>:30500
     #   KATE_CONFIG  (File)  kate-global.yaml, for a site with a domain
     # Optional, with their defaults:

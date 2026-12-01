@@ -1,6 +1,6 @@
 # Day-to-day operations
 
-All commands run in `infra/`, except [Remove a site](#remove-a-site). Replace `macos.tfvars` with `odroid.tfvars` on the Odroid, where `-parallelism=1` isn't needed.
+All commands run in the [kate-infrastructure](https://git.ochorocho.dev/ochorocho/kate-infrastructure) checkout, except [Remove a site](#remove-a-site), which runs in typo3-kate. Replace `macos.tfvars` with `odroid.tfvars` on the Odroid, where `-parallelism=1` isn't needed.
 
 ## Data protection
 
@@ -22,7 +22,7 @@ tofu destroy -var-file=macos.tfvars -parallelism=1 -var allow_data_loss=true
 
 This removes the VMs, their disks (**all site data**), the downloaded Ubuntu image, the storage pool and, in NAT mode, the libvirt network. It doesn't remove:
 
-- `infra/kubeconfig` (stale afterwards: `rm kubeconfig`)
+- `kubeconfig` (stale afterwards: `rm kubeconfig`)
 - the libvirt and socket_vmnet services (`brew services stop libvirt`, `sudo brew services stop socket_vmnet`)
 
 ## Remove only the VMs, keep the image

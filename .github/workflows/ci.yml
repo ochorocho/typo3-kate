@@ -1,4 +1,4 @@
-# Based on the CI of bmack/typo3-k8s-starter, extended for infra/ and k8s/.
+# Based on the CI of bmack/typo3-k8s-starter, extended for k8s/.
 name: ci
 
 on:
@@ -27,7 +27,7 @@ jobs:
             composer validate --no-check-publish --no-check-all "${file}"
           done
       - name: Shell scripts
-        run: shellcheck -x kate infra/scripts/*.sh
+        run: shellcheck -x kate
       - name: gum (for ./kate)
         run: |
           version=2.0.2
@@ -76,21 +76,6 @@ jobs:
           curl -sSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
           # k8s/platform/mariadb.yaml only has mariadb-operator CRDs, which kubeconform skips
           ./kubeconform -strict -summary -ignore-missing-schemas rendered-*.yaml k8s/platform/
-
-  infra:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: infra
-    steps:
-      - uses: actions/checkout@v7
-      - uses: opentofu/setup-opentofu@v2
-      - name: Format
-        run: tofu fmt -check -recursive -diff
-      - name: Validate
-        run: |
-          tofu init -backend=false -input=false
-          tofu validate
 
   image:
     # The runtime base for every PHP version, and on it the kate site's image,

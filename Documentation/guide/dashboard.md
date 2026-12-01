@@ -4,8 +4,9 @@
 
 [Headlamp](https://headlamp.dev) is the dashboard the Kubernetes project now recommends. The old Kubernetes Dashboard has been retired. With Headlamp you can browse and edit every resource, read logs, open a shell in a pod, scale deployments and see CPU and memory use.
 
+In the kate-infrastructure checkout:
+
 ```sh
-cd infra
 tofu output dashboard_url      # e.g. http://192.168.105.200:30080
 ```
 
@@ -25,15 +26,15 @@ The token belongs to the ServiceAccount `dashboard-admin` in the `headlamp` name
 
 ## kubectl
 
-`tofu apply` writes `infra/kubeconfig`, which points at the master's IP:
+`tofu apply` writes `kubeconfig` into the kate-infrastructure checkout. It points at the master's IP:
 
 ```sh
-export KUBECONFIG=/path/to/infra/kubeconfig
+export KUBECONFIG=/path/to/kate-infrastructure/kubeconfig
 kubectl get nodes -o wide
 kubectl top nodes
 ```
 
-To fetch it again, for example after `wait_for_cluster = false`:
+To fetch it again, for example after `wait_for_cluster = false`, in kate-infrastructure:
 
 ```sh
 MASTER_IP=192.168.105.200 EXPECTED_NODES=3 ./scripts/wait-for-cluster.sh

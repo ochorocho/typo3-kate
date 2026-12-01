@@ -1,4 +1,4 @@
-# Our 3-node libvirt/k3s cluster (infra/). Based on values/production.yaml of
+# Our 3-node libvirt/k3s cluster (kate-infrastructure). Based on values/production.yaml of
 # bmack/typo3-k8s-starter; ./kate deploy adds image.repository and image.digest:
 #   helm upgrade --install typo3 k8s/charts/typo3 -n typo3 -f k8s/values/cluster.yaml \
 #     --set image.repository=<master-ip>:30500/<project> --set image.digest=sha256:...
@@ -52,7 +52,7 @@ httpRoute:
   enabled: true
   # parentRefs and hostnames come from ./kate values: the project's own
   # Gateway "site" (./kate manifests) for its domain and, for the one
-  # project on the node IPs, infra's public-gateway.
+  # project on the node IPs, the cluster's public-gateway.
 
 persistence:
   fileadmin:

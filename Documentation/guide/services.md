@@ -19,7 +19,7 @@ kate only runs the services and tells TYPO3 where they are through environment v
 | Admin | `./kate solr <site>` | `https://<domain>/auth/admin/`, login from `./kate password <site> --keycloak` |
 | Memory | 768 MiB requested, 1 GiB limit | 512 MiB requested, 1 GiB limit |
 
-Each one needs about 0.75 GiB more on the workers. Before you switch them on for several sites, check the memory: [Odroid H2 host](./odroid#several-sites).
+Each one needs about 0.75 GiB more on the workers. Before you switch them on for several sites, check the memory: [Odroid H2 host](https://git.ochorocho.dev/ochorocho/kate-infrastructure/-/blob/main/docs/odroid.md#several-sites).
 
 ## Switch on and off
 
