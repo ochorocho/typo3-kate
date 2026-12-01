@@ -36,8 +36,10 @@ spec:
         - name: solr
           image: "{{ $cfg.image.repository }}:{{ $cfg.image.tag }}"
           imagePullPolicy: {{ $cfg.image.pullPolicy }}
-          # Solr 10 defaults to SolrCloud: stay standalone (ddev-typo3-solr does the same)
-          command: ["solr-foreground", "--user-managed"]
+          # Solr 10 defaults to SolrCloud: stay standalone (ddev-typo3-solr does the same).
+          # args, not command: the image's entrypoint (docker-entrypoint.sh) must run,
+          # it creates /var/solr/data on an empty volume
+          args: ["solr-foreground", "--user-managed"]
           env:
             - name: SOLR_HEAP
               value: {{ $cfg.heap | quote }}
