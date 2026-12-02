@@ -33,19 +33,21 @@ acme:
 # imgproxy:
 #   enabled: false
 
-# Solr for the site (Documentation/guide/services.md). The cores come from
-# the ddev-typo3-solr file, the configsets from the site's image (EXT:solr
-# in vendor/). TYPO3 gets TYPO3_SOLR_HOST/PORT/SCHEME/PATH; wire them into
-# the site config yourself. Off again: Solr stops, its index is kept.
+# The cluster's shared Solr (Documentation/guide/services.md; its version:
+# solr.version in ./kate-global.yaml). The cores come from the
+# ddev-typo3-solr file, the configsets from the site's image (EXT:solr in
+# vendor/); core names are unique in the cluster. TYPO3 gets
+# TYPO3_SOLR_HOST/PORT/SCHEME/PATH; wire them into the site config yourself.
+# Off again: the site's cores are kept (./kate remove deletes them).
 # solr:
 #   enabled: false
 #   config: .ddev/typo3-solr/config.yaml   # relative to the site
-#   version: "9.10"                        # the solr image; EXT:solr 13: 9.x, 14: 10.x
 
-# Keycloak on https://<domain>/auth/ (needs a domain), its database in the
-# site's MariaDB. Realm files (*.json) in the folder are imported on start.
-# TYPO3 gets KEYCLOAK_URL and KEYCLOAK_INTERNAL_URL (and KEYCLOAK_REALM,
-# KEYCLOAK_ISSUER with realm:). Admin login: ./kate password <site> --keycloak
+# The cluster's shared Keycloak, on keycloak.domain of ./kate-global.yaml.
+# Each realm file (*.json) in the folder becomes a realm of this site, once;
+# realm names are unique in the cluster. TYPO3 gets KEYCLOAK_URL and
+# KEYCLOAK_INTERNAL_URL (and KEYCLOAK_REALM, KEYCLOAK_ISSUER with realm:).
+# Admin login: ./kate password --keycloak
 # keycloak:
 #   enabled: false
 #   import: .ddev/keycloak/import         # relative to the site

@@ -234,8 +234,6 @@ kubectl -n typo3 get pods -o wide
 | `typo3-valkey-0` | 1 | sessions and locks (persistent) |
 | `typo3-valkey-cache` | 1 | TYPO3 caches (in memory only) |
 | `garage-0` | 1 | S3 for storage 2 "Media (S3)" (Garage) |
-| `typo3-solr-0` | 1, optional (`solr.enabled`) | Solr for EXT:solr, see [Optional services](./services#solr) |
-| `typo3-keycloak` | 1, optional (`keycloak.enabled`) | Keycloak under `/auth/`, see [Optional services](./services#keycloak) |
 
 Files in `fileadmin/` and `typo3temp/assets/` are on NFS volumes that all pods share.
 

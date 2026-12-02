@@ -4,7 +4,7 @@ Two files hold your settings:
 
 | File | Holds | In git |
 |---|---|---|
-| `kate-global.yaml` in the repository root | the cluster: DNS providers' credentials, Let's Encrypt wildcard, where kate-infrastructure is, Helm values for every site | no (git-ignored), template `kate-global.example.yaml`. Before, it was called `kate.yaml`: `./kate` stops until you rename it |
+| `kate-global.yaml` in the repository root | the cluster: DNS providers' credentials, Let's Encrypt wildcard, where kate-infrastructure is, the shared Solr and Keycloak, Helm values for every site | no (git-ignored), template `kate-global.example.yaml`. Before, it was called `kate.yaml`: `./kate` stops until you rename it |
 | `projects/<name>/kate.yaml` | one site: domain, Let's Encrypt environment, namespace, node IPs, backend admin, its Helm values | only for `projects/kate` and `projects/_example`; your own sites stay local |
 
 The cluster itself (Let's Encrypt issuers, SSH keys, OpenTofu state) has its own `settings.yaml` in [kate-infrastructure](https://git.ochorocho.dev/ochorocho/kate-infrastructure), described in its `settings.example.yaml`.
@@ -43,6 +43,10 @@ cp kate-global.example.yaml kate-global.yaml && chmod 600 kate-global.yaml   # i
 | `acme.wildcard.domain` | none | `./kate deploy`, `status`, `dns` | one certificate for `*.<domain>`, shared by every site exactly one level below it; see [one certificate for all subdomains](../guide/public-access#one-certificate-for-all-subdomains-wildcard) |
 | `acme.wildcard.environment` | `staging` | `./kate deploy` | `staging` or `production` for the wildcard certificate |
 | `acme.wildcard.provider` | `acme.defaultProvider` | `./kate deploy`, `dns` | the DNS provider for the wildcard certificate |
+| `solr.version` | `9.10` | `./kate deploy`, `services` | the `solr` image tag of the [shared Solr](../guide/services#solr). It must fit every site's EXT:solr (13.x: `9.10`, 14.x: `10.0`) |
+| `keycloak.domain` | none | `./kate deploy`, `services` | the [shared Keycloak](../guide/services#keycloak)'s own domain, e.g. `auth.example.com`. Needed once a site uses Keycloak. It gets a certificate like a site, or uses the wildcard one if the domain is one level below `acme.wildcard.domain` |
+| `keycloak.environment` | `staging` | `./kate deploy`, `services` | `staging` or `production` for Keycloak's own certificate |
+| `keycloak.provider` | `acme.defaultProvider` | `./kate deploy`, `services` | the DNS provider that proves Keycloak's domain |
 | `infrastructure` | `../kate-infrastructure` | `./kate` | path to the kate-infrastructure checkout, relative to the typo3-kate root. `KATE_INFRA` wins |
 | `helm` | `{}` | `./kate deploy` | Helm values for every site, see [order of the Helm values](#order-of-the-helm-values) |
 
@@ -68,6 +72,11 @@ acme:
     domain: example.com             # *.example.com for shop.example.com, blog.example.com, …
     environment: production         # staging while you try things out
     provider: hetzner
+
+solr:
+  version: "9.10"                   # the sites' EXT:solr 13
+keycloak:
+  domain: auth.example.com          # one level below the wildcard: uses its certificate
 
 helm:                               # every site
   typo3:
@@ -109,11 +118,10 @@ This applies to every `./kate` command that reads the site (`deploy`, `status`, 
 | `namespace` | the folder name | Kubernetes namespace. `projects/kate` keeps `typo3` from before `projects/` existed |
 | `nodeIPs` | `false` | also answer on `https://<node-ip>/` with the cluster CA. One site only; always `true` without a domain |
 | `imgproxy.enabled` | `false` | process images with [imgproxy](../guide/typo3#images-imagemagick-or-imgproxy) instead of ImageMagick. Needs a `domain` and `ochorocho/kate-imgproxy` in the site's `composer.json` |
-| `solr.enabled` | `false` | run [Solr](../guide/services#solr) for the site. Needs the cores file and EXT:solr in the image |
-| `solr.config` | `.ddev/typo3-solr/config.yaml` | the cores file (format of ddev-typo3-solr), relative to the site |
-| `solr.version` | `9.10` | the `solr` image tag; it must fit the site's EXT:solr (13.x: `9.10`, 14.x: `10.0`) |
-| `keycloak.enabled` | `false` | run [Keycloak](../guide/services#keycloak) under `https://<domain>/auth/`. Needs a `domain` |
-| `keycloak.import` | `.ddev/keycloak/import` | folder with realm files (`*.json`) to import, relative to the site |
+| `solr.enabled` | `false` | use the [shared Solr](../guide/services#solr). Needs the cores file and EXT:solr in the image. Its version is `solr.version` in `kate-global.yaml` |
+| `solr.config` | `.ddev/typo3-solr/config.yaml` | the cores file (format of ddev-typo3-solr), relative to the site. Core names are unique in the cluster |
+| `keycloak.enabled` | `false` | use the [shared Keycloak](../guide/services#keycloak) on `keycloak.domain` of `kate-global.yaml` |
+| `keycloak.import` | `.ddev/keycloak/import` | folder with realm exports (`*.json`), relative to the site. Each realm is created once; realm names are unique in the cluster |
 | `keycloak.realm` | none | the realm TYPO3 logs in with: sets `KEYCLOAK_REALM` and `KEYCLOAK_ISSUER` |
 | `garage.ui` | `false` | Garage's [web admin](../guide/typo3#garage-ui) and admin API (port 3903), opened with `./kate garage <site>`. With `false`, Garage doesn't listen on the admin port at all; switching restarts Garage |
 | `php` | `8.5` | PHP version: `8.5` or `8.4`, the versions with a prebuilt base image. The site's composer packages must allow it (TYPO3 v15 needs 8.5) |
@@ -121,7 +129,7 @@ This applies to every `./kate` command that reads the site (`deploy`, `status`, 
 | `admin.email` | `admin@typo3-kate.local` | that user's email address |
 | `helm` | `{}` | Helm values of this site, applied last |
 
-`./kate deploy` refuses a namespace another site owns, a domain another site uses and a second site on the node IPs.
+`./kate deploy` refuses a namespace another site owns, a domain another site (or Keycloak) uses, a second site on the node IPs, and a Solr core or Keycloak realm another site has.
 
 ### Full example
 
@@ -139,9 +147,8 @@ garage:
   ui: true                          # ./kate garage shop
 solr:
   enabled: true                     # cores from .ddev/typo3-solr/config.yaml
-  version: "9.10"                   # EXT:solr 13
 keycloak:
-  enabled: true                     # https://shop.example.com/auth/
+  enabled: true                     # realms from .ddev/keycloak/import
   realm: shop
 admin:
   username: jochen

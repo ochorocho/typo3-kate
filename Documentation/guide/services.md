@@ -1,27 +1,38 @@
-# Optional services: Solr & Keycloak
+# Shared services: Solr & Keycloak
 
-A site can run two more services in its namespace, next to TYPO3:
+The cluster runs one of each for all sites, in the namespace `kate-services`:
 
 - [**Solr**](#solr) for search with EXT:solr
 - [**Keycloak**](#keycloak) as an identity provider for single sign-on
 
-Both are **off by default** and switched per site in `projects/<site>/kate.yaml`. They take their setup from the same files as the DDEV add-ons [ddev/ddev-typo3-solr](https://github.com/ddev/ddev-typo3-solr) and [b13/ddev-keycloak](https://github.com/b13/ddev-keycloak), so a site that already uses them locally needs nothing new.
+A site uses them with a switch in `projects/<site>/kate.yaml`. The first site that switches one on starts it. Its setup comes from the same files as the DDEV add-ons [ddev/ddev-typo3-solr](https://github.com/ddev/ddev-typo3-solr) and [b13/ddev-keycloak](https://github.com/b13/ddev-keycloak), so a site that already uses them locally needs nothing new.
 
 kate only runs the services and tells TYPO3 where they are through environment variables. It requires no TYPO3 extension. Connecting TYPO3 to them is the site's own configuration; the sections below show how, with the extension we recommend for each.
 
 | | Solr | Keycloak |
 |---|---|---|
-| Switch | `solr.enabled: true` | `keycloak.enabled: true` |
-| Needs | a cores file (`.ddev/typo3-solr/config.yaml`), EXT:solr in the site | a `domain` |
+| Switch per site | `solr.enabled: true` | `keycloak.enabled: true` |
+| Cluster settings (`kate-global.yaml`) | `solr.version` | `keycloak.domain` (required), `keycloak.environment`, `keycloak.provider` |
+| What a site brings | a cores file (`.ddev/typo3-solr/config.yaml`), EXT:solr in the site | realm exports (`.ddev/keycloak/import/*.json`), optional |
+| What a site owns | its cores | its realms |
 | Recommended extension | [`apache-solr-for-typo3/solr`](https://packagist.org/packages/apache-solr-for-typo3/solr) | `b13/sso-authentication` |
-| Reachable at | inside the cluster only, `http://typo3-solr:8983/` | `https://<domain>/auth/` |
-| Data | its own volume (`data-typo3-solr-0`, 2 GiB, node-local) | database `keycloak` in the site's MariaDB |
-| Admin | `./kate solr <site>` | `https://<domain>/auth/admin/`, login from `./kate password <site> --keycloak` |
-| Memory | 768 MiB requested, 1 GiB limit | 512 MiB requested, 1 GiB limit |
+| Reachable at | inside the cluster only, `http://solr.kate-services.svc.cluster.local:8983/` | `https://<keycloak.domain>/` |
+| Data | volume `data-solr-0` (5 GiB, node-local) | its own MariaDB `keycloak-mariadb` (2 GiB, node-local) |
+| Admin | `./kate solr` | `https://<keycloak.domain>/admin/`, login from `./kate password --keycloak` |
+| Memory | 768 MiB requested, 1 GiB limit | 512 MiB requested, 1 GiB limit, plus 512 MiB for its MariaDB |
 
-Each one needs about 0.75 GiB more on the workers. Before you switch them on for several sites, check the memory: [Odroid H2 host](https://git.ochorocho.dev/ochorocho/kate-infrastructure/-/blob/main/docs/odroid.md#several-sites).
+They cost the same memory however many sites use them. Check the workers once before you switch them on: [Odroid H2 host](https://git.ochorocho.dev/ochorocho/kate-infrastructure/-/blob/main/docs/odroid.md#several-sites).
 
 ## Switch on and off
+
+```yaml
+# kate-global.yaml: once for the cluster
+solr:
+  version: "9.10"              # EXT:solr 13
+keycloak:
+  domain: auth.example.com     # a DNS record like a site's
+  environment: production      # its certificate; staging while you try things out
+```
 
 ```yaml
 # projects/shop/kate.yaml
@@ -34,31 +45,29 @@ keycloak:
 
 ```sh
 ./kate deploy shop
+./kate services          # what runs, which sites use it, every core and realm with its site
 ```
 
-To switch off, set `enabled: false` (or remove the block) and deploy again. The service's pods, Service, route and NetworkPolicy go away and TYPO3 no longer gets its variables, but **the data stays**: Solr's volume and Keycloak's database. Switched on again, both are there as before. `./kate deploy` reminds you of the kept data each time. To drop it:
+`./kate deploy` starts a service the first time a site needs it, and updates it when `kate-global.yaml` changed (e.g. `solr.version`). It never stops one. Without `kate-global.yaml`, e.g. in CI, it keeps the settings the cluster has.
+
+To stop using a service, set `enabled: false` in the site (or remove the block) and deploy again. The site no longer gets the variables, but its cores and realms stay; `./kate deploy` reminds you each time. `./kate remove <site>` deletes them.
+
+Remove the TYPO3 side too, or switch it off, before you switch a service off for a site. For example, EXT:solr would otherwise still try to reach Solr, and TYPO3 would still send logins to Keycloak.
+
+To stop a service itself once no site uses it:
 
 ```sh
-# Solr's index and configsets
-kubectl -n shop delete pvc data-typo3-solr-0
-
-# Keycloak's database (the objects have cleanupPolicy Skip, so the database
-# itself is dropped by hand)
-kubectl -n shop delete grant/keycloak user/keycloak database/keycloak
-kubectl -n shop exec -i typo3-mariadb-0 -c mariadb -- \
-  mariadb -uroot -p"$(kubectl -n shop get secret typo3-mariadb -o jsonpath='{.data.root-password}' | base64 -d)" \
-  -e 'DROP DATABASE keycloak'
+./kate services off solr        # or keycloak: its data stays (volume, MariaDB)
+./kate services up --solr       # on again, without a site deploy
 ```
 
-`./kate remove <site>` deletes the namespace, and with it both.
-
-Remove the TYPO3 side too, or switch it off, before you switch a service off. For example, EXT:solr would otherwise still try to reach Solr, and TYPO3 would still send logins to Keycloak.
+To drop the data for good: `kubectl delete namespace kate-services`. The next site that needs a service starts it from scratch.
 
 ## Solr
 
 ### What it needs
 
-1. **EXT:solr in the site**, in a version that fits the Solr version (see [Solr version](#solr-version)):
+1. **EXT:solr in the site**, in a version that fits the cluster's Solr version (see [Solr version](#solr-version)):
 
    ```sh
    ./kate composer shop require apache-solr-for-typo3/solr
@@ -73,43 +82,43 @@ Remove the TYPO3 side too, or switch it off, before you switch a service off. Fo
      - name: "ext_solr_13_1_0"
        path: "vendor/apache-solr-for-typo3/solr/Resources/Private/Solr/configsets/ext_solr_13_1_0"
        cores:
-         - name: "core_en"
+         - name: "shop_en"
            schema: "english/schema.xml"
-         - name: "core_de"
+         - name: "shop_de"
            schema: "german/schema.xml"
    ```
 
    `./kate deploy` checks the file before it builds anything: relative paths, names of letters, digits, `_` and `-`, no core twice.
 
+### Core names are the cluster's
+
+All sites share one Solr, so a core name exists only once. The first site that creates a core owns it; another site with the same core name stops at `./kate deploy` before anything changes. Give each site's cores their own names, e.g. with the site as a prefix: `shop_en`, `blog_en` instead of `core_en`. Use the same names in DDEV, so the site configuration fits both.
+
 ### Solr version
 
-The site's EXT:solr version decides the Solr version. kate runs `solr:9.10` unless `solr.version` says otherwise, just like ddev-typo3-solr's `SOLR_BASE_IMAGE`:
+The sites' EXT:solr version decides the Solr version, and since they share one Solr, **all sites need an EXT:solr that fits it**. kate runs `solr:9.10` unless `solr.version` in `kate-global.yaml` says otherwise, just like ddev-typo3-solr's `SOLR_BASE_IMAGE`:
 
 | EXT:solr | TYPO3 | Solr | configset | `solr.version` |
 |---|---|---|---|---|
 | 13.x | 13.4 | 9.10 | `ext_solr_13_1_0` | `"9.10"` (default) |
 | 14.x | 14.3 | 10.0 | `ext_solr_14_0_0` | `"10.0"` |
 
-Source: EXT:solr's [version matrix](https://docs.typo3.org/p/apache-solr-for-typo3/solr/main/en-us/Appendix/VersionMatrix.html). A mismatch shows right after the first deploy: Solr doesn't start with EXT:solr's `solr.xml`, e.g. `No module with name language-models` for EXT:solr 14 on Solr 9. Fix `solr.version` and deploy again.
+Source: EXT:solr's [version matrix](https://docs.typo3.org/p/apache-solr-for-typo3/solr/main/en-us/Appendix/VersionMatrix.html). A mismatch shows right after the deploy: Solr doesn't start with EXT:solr's `solr.xml`, e.g. `No module with name language-models` for EXT:solr 14 on Solr 9. Fix `solr.version` and deploy again.
 
-```yaml
-solr:
-  enabled: true
-  version: "10.0"      # EXT:solr 14
-```
+To move to a new major, update every site's EXT:solr, then change `solr.version` and deploy them.
 
 Solr runs in standalone ("user-managed") mode in either version, as in DDEV.
 
 ### What a deploy does
 
-After the Helm release is rolled out, `./kate deploy` does what `ddev solrctl apply` does locally:
+After the site's Helm release is rolled out, `./kate deploy` does what `ddev solrctl apply` does locally:
 
-1. It takes `solr.xml`, `typo3lib` and every configset named in the cores file from a TYPO3 pod of the **new image**, and copies them into Solr's volume (`/var/solr/data`). Only what changed is copied: kate keeps a checksum of each in `/var/solr/data/.kate/`.
-2. **Solr restarts only for a new `solr.xml` or `typo3lib`**, which means the first deploy and EXT:solr updates. A changed configset doesn't restart it.
-3. It creates every core from the file that doesn't exist yet (`CREATE` with the configset and the schema). It reloads (`RELOAD`) the existing cores whose configset changed.
+1. It takes `solr.xml`, `typo3lib` and every configset named in the cores file from a TYPO3 pod of the **new image**, and copies them into Solr's volume (`/var/solr/data`). Only what changed is copied: kate keeps a checksum of each in `/var/solr/data/.kate/`. Configsets are shared by name: sites with the same EXT:solr version use the same one.
+2. **Solr restarts only for a new `solr.xml` or `typo3lib`**, which means the first deploy and EXT:solr updates. The restart takes search away from **every** site for a moment. A changed configset doesn't restart it.
+3. It creates every core from the file that doesn't exist yet (`CREATE` with the configset and the schema). It reloads (`RELOAD`) the site's existing cores whose configset changed.
 4. A core that still points at an older configset (e.g. `ext_solr_13_0_0` after an update to EXT:solr 13.1) is moved to the configset from the file. That needs the restart, and the core needs a reindex afterwards.
 
-Cores and configsets that leave the file are **not deleted**. Remove them in the admin UI if you don't need them any more.
+Cores that leave the file are **not deleted**. Remove them in the admin UI if you don't need them any more.
 
 A path from the cores file that isn't in the image stops the deploy with a hint to install EXT:solr. A core Solr fails to load stops it with Solr's own error message.
 
@@ -119,7 +128,7 @@ TYPO3's containers get:
 
 | Variable | Value |
 |---|---|
-| `TYPO3_SOLR_HOST` | `typo3-solr` |
+| `TYPO3_SOLR_HOST` | `solr.kate-services.svc.cluster.local` |
 | `TYPO3_SOLR_PORT` | `8983` |
 | `TYPO3_SOLR_SCHEME` | `http` |
 | `TYPO3_SOLR_PATH` | `/` |
@@ -136,10 +145,10 @@ solr_path_read: '%env(TYPO3_SOLR_PATH)%'
 languages:
   - languageId: 0
     # …
-    solr_core_read: core_en
+    solr_core_read: shop_en
   - languageId: 1
     # …
-    solr_core_read: core_de
+    solr_core_read: shop_de
 ```
 
 Do the same locally: set the same variables in DDEV, then one site configuration works in both places:
@@ -157,51 +166,40 @@ Also add the site set and the scheduler tasks EXT:solr needs, as its [documentat
 
 ### Admin UI
 
-Solr has no login, so it isn't exposed: a NetworkPolicy lets only the site's TYPO3 pods reach it. `./kate solr` opens the admin UI through a port-forward for as long as it runs, on a port that stays the same for each site:
+Solr has no login, so it isn't exposed: a NetworkPolicy lets only the sites' TYPO3 pods reach it. Every site could therefore read and write the other sites' cores; keep that in mind before you put sites of different owners on one cluster. `./kate solr` opens the admin UI through a port-forward for as long as it runs:
 
 ```sh
-./kate solr shop                              # http://127.0.0.1:38xxx/solr/
-./kate solr shop --address 192.168.178.114    # from the home network
-./kate logs shop solr
+./kate solr                                   # http://127.0.0.1:38983/solr/
+./kate solr --address 192.168.178.114         # from the home network
+./kate services logs solr
 ```
 
 ## Keycloak
 
 ### What it needs
 
-- **A domain.** Keycloak answers under `https://<domain>/auth/`, through the site's own Gateway and certificate. No extra DNS record or certificate is needed.
-- **Optionally, realm files**: `*.json` exports in `.ddev/keycloak/import/` (another path: `keycloak.import`), where b13/ddev-keycloak's `ddev kcctl export` writes them. They must be valid JSON and together at most 900 KiB, the size of one ConfigMap.
+- **Its own domain**, `keycloak.domain` in `kate-global.yaml`, with a DNS record like a site's. Keycloak gets a Gateway and a Let's Encrypt certificate for it in `kate-services` (`keycloak.environment`, `keycloak.provider`), or uses the wildcard certificate if the domain is one level below `acme.wildcard.domain`. No site can use that domain.
+- **Optionally, realm files**: `*.json` exports in `.ddev/keycloak/import/` (another path: `keycloak.import`), where b13/ddev-keycloak's `ddev kcctl export` writes them. Each must be valid JSON with a realm name (`"realm"`), not `master`.
 
-::: warning /auth belongs to Keycloak
-With Keycloak on, the site's route sends `/auth` and everything below it to Keycloak. A TYPO3 page with the slug `/auth` is then unreachable. `/authors` and other slugs that only start with "auth" stay with TYPO3: the route matches whole path segments.
-:::
+### Realm names are the cluster's
+
+Each site has its own realms; there is no single sign-on across sites. A realm belongs to the site that created it, from a realm file or as its `keycloak.realm`. Another site with the same realm name stops at `./kate deploy` before anything changes.
 
 ### What a deploy does
 
-- **Once:** Secret `typo3-keycloak` with a random database password and the admin login (`admin` and a random password). It is created for every site, so Keycloak can be switched on any time.
-- **With `keycloak.enabled`:**
-  - database `keycloak` and user `keycloak` in the site's MariaDB, through mariadb-operator (`k8s/platform/optional/keycloak.yaml`)
-  - ConfigMap `keycloak-import` from the realm files
-  - Deployment `typo3-keycloak` and its route rule
+- **Once, for the cluster:** Secret `keycloak` in `kate-services` with random database passwords and the admin login (`admin` and a random password), the MariaDB `keycloak-mariadb` with database and user `keycloak` (through mariadb-operator, `k8s/services/keycloak-mariadb.yaml`), the Gateway and certificate for `keycloak.domain`, and the Deployment `keycloak` with its route.
+- **For each site:** every realm file whose realm doesn't exist yet is created through Keycloak's admin CLI (`kcadm.sh`). **An existing realm is never changed**, even if its file changed: change it in the admin console. A new realm file is created on the next deploy, without restarting Keycloak.
 
 Keycloak runs in production mode (`start`). Its options:
 
 | Option | Value | Why |
 |---|---|---|
-| `KC_HOSTNAME` | `https://<domain>/auth` | the URL browsers use, and the token issuer |
-| `KC_HTTP_RELATIVE_PATH` | `/auth` | everything under `/auth`, like the route |
+| `KC_HOSTNAME` | `https://<keycloak.domain>` | the URL browsers use, and the token issuer |
 | `KC_HTTP_ENABLED`, `KC_PROXY_HEADERS=xforwarded` | | TLS ends at the gateway |
 | `KC_HOSTNAME_BACKCHANNEL_DYNAMIC` | `true` | server-side calls to the internal URL get internal endpoints |
-| `KC_DB=mariadb` | database `keycloak` | the site's MariaDB |
+| `KC_DB=mariadb` | database `keycloak` | its own MariaDB |
 
 The first start builds Keycloak and creates its schema, which takes a minute or two. Updates of the image migrate the database on start. Only one Keycloak pod ever runs (`Recreate`), so two versions never migrate at the same time.
-
-**Realm import:** Keycloak imports the realm files on every start and **skips realms that already exist**. A changed file does not update a realm that exists already, and doesn't restart Keycloak by itself. Change existing realms in the admin console. To bring in a new realm file, deploy and then restart Keycloak:
-
-```sh
-./kate deploy shop
-kubectl -n shop rollout restart deployment/typo3-keycloak
-```
 
 ### Connect TYPO3
 
@@ -209,12 +207,12 @@ TYPO3's containers get:
 
 | Variable | Example | For |
 |---|---|---|
-| `KEYCLOAK_URL` | `https://shop.example.com/auth` | browser redirects (login, logout) |
-| `KEYCLOAK_INTERNAL_URL` | `http://typo3-keycloak:8080/auth` | server-side calls: discovery, token, user info, keys |
+| `KEYCLOAK_URL` | `https://auth.example.com` | browser redirects (login, logout) |
+| `KEYCLOAK_INTERNAL_URL` | `http://keycloak.kate-services.svc.cluster.local:8080` | server-side calls: discovery, token, user info, keys |
 | `KEYCLOAK_REALM` | `shop` | with `keycloak.realm` only |
-| `KEYCLOAK_ISSUER` | `https://shop.example.com/auth/realms/shop` | with `keycloak.realm` only: the `iss` of every token |
+| `KEYCLOAK_ISSUER` | `https://auth.example.com/realms/shop` | with `keycloak.realm` only: the `iss` of every token |
 
-Two URLs, because the site's domain isn't reachable from inside the cluster by default. TYPO3 calls Keycloak on the internal URL. Keycloak still answers with the public issuer, and with internal URLs for the token and user info endpoints (dynamic backchannel), so the tokens match what the browser saw. The OpenID Connect endpoints of a realm:
+Two URLs, because the public domain isn't reachable from inside the cluster by default. TYPO3 calls Keycloak on the internal URL. Keycloak still answers with the public issuer, and with internal URLs for the token and user info endpoints (dynamic backchannel), so the tokens match what the browser saw. The OpenID Connect endpoints of a realm:
 
 ```text
 discovery   ${KEYCLOAK_INTERNAL_URL}/realms/<realm>/.well-known/openid-configuration
@@ -243,8 +241,8 @@ kubectl -n shop rollout restart deployment/typo3-frontend deployment/typo3-backe
 ### Admin console
 
 ```sh
-./kate password shop --keycloak      # https://shop.example.com/auth/admin/, user admin and the password
-./kate logs shop keycloak
+./kate password --keycloak      # https://auth.example.com/admin/, user admin and the password
+./kate services logs keycloak   # or: mariadb
 ```
 
-The admin login is the one Keycloak created on its first start. If you change the password in the console, `./kate password` no longer knows it.
+The admin login is the one Keycloak created on its first start. `./kate deploy` also uses it to create realms. If you change the password in the console, `./kate password` no longer knows it and deploys can't create realms: put the new password into the Secret too (`kubectl -n kate-services patch secret keycloak …` with `admin-password`, then `kubectl -n kate-services rollout restart deployment/keycloak`).

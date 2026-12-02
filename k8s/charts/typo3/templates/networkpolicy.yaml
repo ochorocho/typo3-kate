@@ -70,21 +70,27 @@ spec:
           port: {{ .Values.imgproxy.port }}
     {{- end }}
     {{- if .Values.solr.enabled }}
-    # Search with Solr
+    # Search with the shared Solr
     - to:
-        - podSelector:
+        - namespaceSelector:
             matchLabels:
-              {{- include "typo3.selectorLabels" (dict "ctx" . "component" "solr") | nindent 14 }}
+              kubernetes.io/metadata.name: {{ .Values.solr.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.solr.podLabels | nindent 14 }}
       ports:
         - protocol: TCP
           port: {{ .Values.solr.port }}
     {{- end }}
     {{- if .Values.keycloak.enabled }}
-    # Server-side calls to Keycloak (tokens, user info, keys)
+    # Server-side calls to the shared Keycloak (tokens, user info, keys)
     - to:
-        - podSelector:
+        - namespaceSelector:
             matchLabels:
-              {{- include "typo3.selectorLabels" (dict "ctx" . "component" "keycloak") | nindent 14 }}
+              kubernetes.io/metadata.name: {{ .Values.keycloak.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.keycloak.podLabels | nindent 14 }}
       ports:
         - protocol: TCP
           port: {{ .Values.keycloak.port }}
@@ -181,61 +187,4 @@ spec:
     {{- with .Values.imgproxy.sourceEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
-{{- end }}
-{{- if and .Values.networkPolicy.enabled .Values.solr.enabled }}
----
-# Adds to the policy above: only the TYPO3 pods may use Solr (it has no login).
-# Its egress (DNS) comes from the policy above, which selects its pods too.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "typo3.fullname" . }}-solr
-  labels:
-    {{- include "typo3.labels" . | nindent 4 }}
-    app.kubernetes.io/component: solr
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "typo3.selectorLabels" (dict "ctx" . "component" "solr") | nindent 6 }}
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: {{ include "typo3.name" . }}
-              app.kubernetes.io/instance: {{ .Release.Name }}
-      ports:
-        - protocol: TCP
-          port: {{ .Values.solr.port }}
-{{- end }}
-{{- if and .Values.networkPolicy.enabled .Values.keycloak.enabled }}
----
-# Adds to the policy above: the gateway (logins) and the TYPO3 pods (server-side
-# calls) may reach Keycloak. Its egress (DNS, MariaDB) comes from the policy above.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "typo3.fullname" . }}-keycloak
-  labels:
-    {{- include "typo3.labels" . | nindent 4 }}
-    app.kubernetes.io/component: keycloak
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "typo3.selectorLabels" (dict "ctx" . "component" "keycloak") | nindent 6 }}
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              {{- toYaml .Values.networkPolicy.ingressFromNamespaceLabels | nindent 14 }}
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: {{ include "typo3.name" . }}
-              app.kubernetes.io/instance: {{ .Release.Name }}
-      ports:
-        - protocol: TCP
-          port: {{ .Values.keycloak.port }}
 {{- end }}

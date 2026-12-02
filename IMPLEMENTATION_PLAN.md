@@ -1,33 +1,39 @@
-# Optional services per site: Solr and Keycloak
+# Shared Solr and Keycloak (namespace kate-services)
 
-## Stage S1: Settings and checks
-**Goal**: kate.yaml keys solr.enabled/config, keycloak.enabled/import/realm; solr_check, keycloak_check; deploy box.
-**Success Criteria**: invalid configs fail before connecting to the cluster; no extension is required.
-**Tests**: shellcheck -x kate; ./kate deploy with broken ddev config / realm JSON.
+One Solr and one Keycloak for every site, replacing the per-site services.
+Design: Helm chart k8s/charts/services, release `services` in namespace
+kate-services; Keycloak on its own domain (keycloak.domain in
+kate-global.yaml) with a realm per site; Solr core names unique across sites
+(a core belongs to the site that created it); solr.version cluster-wide.
+
+## Stage 1: Chart k8s/charts/services
+**Goal**: Solr StatefulSet, Keycloak Deployment + its MariaDB (operator CRs), Services, HTTPRoute, NetworkPolicies (site namespaces labelled typo3-kate/site=true, Traefik).
+**Success Criteria**: helm lint/template with each on/off; kubeconform passes.
+**Tests**: CI render job.
 **Status**: Complete
 
-## Stage S2: Chart
-**Goal**: Solr StatefulSet, Keycloak Deployment, Services, /auth/ route rule, NetworkPolicies, TYPO3 env vars, all gated.
-**Success Criteria**: helm lint/template with each on/off; kate site unchanged with both off.
+## Stage 2: TYPO3 chart connects instead of running them
+**Goal**: typo3 chart drops its Solr/Keycloak workloads; env vars and egress point at kate-services.
+**Success Criteria**: rendered site with solr+keycloak has no StatefulSet/Deployment for them, egress to kate-services.
 **Tests**: helm template diff, kubeconform.
 **Status**: Complete
 
-## Stage S3: Keycloak deploy wiring
-**Goal**: Secret, optional MariaDB CRs, realm import ConfigMap, helm flags, summary.
-**Success Criteria**: https://<domain>/auth/ serves Keycloak with public issuer.
-**Tests**: live deploy.
+## Stage 3: ./kate deploy wiring
+**Goal**: services_up (namespace, Secret, routing + certificate for keycloak.domain, helm release), Solr sync into the shared Solr with core ownership, realm creation per site through kcadm with realm ownership; settings: solr.version and keycloak.domain/environment/provider in kate-global.yaml (from the release without the file).
+**Success Criteria**: a core or realm of another site stops the deploy before anything changes; shellcheck clean.
+**Tests**: shellcheck -x kate; live deploy.
+**Status**: Complete in code; live deploy pending
+
+## Stage 4: Commands
+**Goal**: ./kate services [status|up|off|logs], ./kate solr and ./kate password --keycloak without a site, status column, remove drops the site's cores and realms, completion.
+**Success Criteria**: help, completion and menu list them; shellcheck clean.
+**Tests**: shellcheck -x kate; ./kate help.
 **Status**: Complete in code; live check pending
 
-## Stage S4: Solr sync
-**Goal**: configsets from the site image into Solr, cores from .ddev/typo3-solr/config.yaml.
-**Success Criteria**: first deploy restarts Solr once and creates cores; redeploy changes nothing.
-**Tests**: live deploy.
-**Status**: Complete in code (core flow rehearsed in Docker with EXT:solr 13.1.5 on Solr 9.10); live check pending
-
-## Stage S5: CLI, CI, docs
-**Goal**: ./kate solr, password --keycloak, logs, status, completion; CI render; guide/services.md.
-**Success Criteria**: docs build; CI renders with both services on.
-**Tests**: npm run docs:build, CI.
+## Stage 5: Docs and examples
+**Goal**: guide/services.md, settings, files, example kate.yaml and kate-global.example.yaml.
+**Success Criteria**: docs build; no per-site wording left.
+**Tests**: npm run docs:build; grep.
 **Status**: Complete
 
 # Several TYPO3 sites from one repository (projects/<name>/)

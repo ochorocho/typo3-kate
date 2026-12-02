@@ -286,72 +286,35 @@ imgproxy:
       memory: 512Mi
 
 # -----------------------------------------------------------------------------
-# Solr (optional): search for EXT:solr, standalone ("user-managed") mode.
-# One StatefulSet with its own volume; turning it off keeps the volume.
-# The chart only runs Solr: solr.xml, typo3lib and the configsets come from
-# EXT:solr in the site's image and the cores are created by whoever deploys
-# (./kate deploy does both). TYPO3 containers get TYPO3_SOLR_HOST, _PORT,
-# _SCHEME and _PATH. No authentication: the NetworkPolicy lets only the
-# TYPO3 pods in.
+# Solr (optional): the cluster's shared Solr (chart k8s/charts/services, in
+# namespace `namespace`). TYPO3 containers get TYPO3_SOLR_HOST, _PORT,
+# _SCHEME and _PATH, and the NetworkPolicy lets them reach it.
 # -----------------------------------------------------------------------------
 solr:
   enabled: false
-  image:
-    repository: solr
-    tag: "9.10"
-    pullPolicy: IfNotPresent
+  namespace: kate-services
+  host: solr.kate-services.svc.cluster.local
   port: 8983
-  heap: 512m                 # SOLR_HEAP
-  storage:
-    size: 2Gi
-    storageClassName: ""     # empty = the cluster's default
-  # More environment variables, e.g. SOLR_OPTS
-  extraEnv: {}
-  resources:
-    requests:
-      cpu: 100m
-      memory: 768Mi
-    limits:
-      memory: 1Gi
+  podLabels:
+    app.kubernetes.io/name: solr
 
 # -----------------------------------------------------------------------------
-# Keycloak (optional): identity provider under <publicUrl> (path `path` of
-# the site's domain, through httpRoute). Production mode ("start") on the
-# MariaDB in database.host (a database of its own: keycloak.database), the
-# admin created on the first start. Realm files (*.json) in the ConfigMap
-# importConfigMap are imported on every start; existing realms are skipped.
-# existingSecret keys: db-password, admin-username, admin-password.
-# TYPO3 containers get KEYCLOAK_URL (public, for browsers and the token
-# issuer), KEYCLOAK_INTERNAL_URL (in the cluster, for server-side calls) and,
-# with realm, KEYCLOAK_REALM and KEYCLOAK_ISSUER.
+# Keycloak (optional): the cluster's shared Keycloak (chart
+# k8s/charts/services). TYPO3 containers get KEYCLOAK_URL (public, for
+# browsers and the token issuer), KEYCLOAK_INTERNAL_URL (in the cluster, for
+# server-side calls) and, with realm, KEYCLOAK_REALM and KEYCLOAK_ISSUER.
 # -----------------------------------------------------------------------------
 keycloak:
   enabled: false
-  image:
-    repository: quay.io/keycloak/keycloak
-    tag: "26.7"
-    pullPolicy: IfNotPresent
-  path: /auth
-  # Public URL, e.g. https://www.example.com/auth. Required.
+  # Public URL, e.g. https://auth.example.com. Required.
   publicUrl: ""
   # The realm TYPO3 logs in with (only for KEYCLOAK_REALM/KEYCLOAK_ISSUER)
   realm: ""
-  existingSecret: ""         # required
-  importConfigMap: ""        # optional; empty = no realm import
+  namespace: kate-services
+  internalUrl: http://keycloak.kate-services.svc.cluster.local:8080
   port: 8080
-  database:
-    host: ""                 # empty = database.host
-    port: 3306
-    name: keycloak
-    user: keycloak
-  # More KC_* settings, e.g. KC_LOG_LEVEL: debug
-  extraEnv: {}
-  resources:
-    requests:
-      cpu: 100m
-      memory: 512Mi
-    limits:
-      memory: 1Gi
+  podLabels:
+    app.kubernetes.io/name: keycloak
 
 # -----------------------------------------------------------------------------
 # Storage

@@ -4,14 +4,14 @@
 # Keycloak in production mode behind the gateway: TLS ends there, Keycloak
 # speaks HTTP and trusts X-Forwarded-*. KC_HOSTNAME pins the public URL for
 # browsers and the token issuer; with the dynamic backchannel, calls to the
-# internal Service URL get internal token/userinfo endpoints.
+# internal Service URL get internal token/userinfo endpoints. The realms are
+# created by the sites' deploys (kcadm.sh), not imported on start.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "typo3.fullname" . }}-keycloak
+  name: keycloak
   labels:
-    {{- include "typo3.labels" . | nindent 4 }}
-    app.kubernetes.io/component: keycloak
+    {{- include "services.labels" (dict "ctx" . "name" "keycloak") | nindent 4 }}
 spec:
   replicas: 1
   # Never two versions at once: each migrates the database on start
@@ -19,33 +19,30 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      {{- include "typo3.selectorLabels" (dict "ctx" . "component" "keycloak") | nindent 6 }}
+      {{- include "services.selectorLabels" (dict "ctx" . "name" "keycloak") | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "typo3.selectorLabels" (dict "ctx" . "component" "keycloak") | nindent 8 }}
+        {{- include "services.selectorLabels" (dict "ctx" . "name" "keycloak") | nindent 8 }}
     spec:
-      serviceAccountName: {{ include "typo3.serviceAccountName" . }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: keycloak
           image: "{{ $cfg.image.repository }}:{{ $cfg.image.tag }}"
           imagePullPolicy: {{ $cfg.image.pullPolicy }}
-          args:
-            - start
-            {{- if $cfg.importConfigMap }}
-            - --import-realm
-            {{- end }}
+          args: ["start"]
           env:
             - name: KC_HOSTNAME
-              value: {{ include "typo3.keycloakPublicUrl" . | quote }}
+              value: {{ include "services.keycloakUrl" . | quote }}
             - name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC
               value: "true"
-            - name: KC_HTTP_RELATIVE_PATH
-              value: {{ $cfg.path | quote }}
             - name: KC_HTTP_ENABLED
               value: "true"
             - name: KC_HTTP_PORT
@@ -57,7 +54,7 @@ spec:
             - name: KC_DB
               value: mariadb
             - name: KC_DB_URL_HOST
-              value: {{ default .Values.database.host $cfg.database.host | quote }}
+              value: {{ $cfg.database.host | quote }}
             - name: KC_DB_URL_PORT
               value: {{ $cfg.database.port | quote }}
             - name: KC_DB_URL_DATABASE
@@ -90,23 +87,23 @@ spec:
             - name: management
               containerPort: 9000
               protocol: TCP
-          # Health on the management port, under the relative path
+          # Health on the management port
           # The first start builds Keycloak and creates the schema: give it time
           startupProbe:
             httpGet:
-              path: {{ printf "%s/health/started" (trimSuffix "/" $cfg.path) }}
+              path: /health/started
               port: management
             periodSeconds: 10
             failureThreshold: 36
           readinessProbe:
             httpGet:
-              path: {{ printf "%s/health/ready" (trimSuffix "/" $cfg.path) }}
+              path: /health/ready
               port: management
             periodSeconds: 10
             timeoutSeconds: 5
           livenessProbe:
             httpGet:
-              path: {{ printf "%s/health/live" (trimSuffix "/" $cfg.path) }}
+              path: /health/live
               port: management
             periodSeconds: 20
             timeoutSeconds: 10
@@ -120,27 +117,13 @@ spec:
             readOnlyRootFilesystem: false
             capabilities:
               drop: ["ALL"]
-          {{- if $cfg.importConfigMap }}
-          volumeMounts:
-            - name: import
-              mountPath: /opt/keycloak/data/import
-              readOnly: true
-          {{- end }}
-      {{- if $cfg.importConfigMap }}
-      volumes:
-        - name: import
-          configMap:
-            name: {{ $cfg.importConfigMap }}
-            optional: true
-      {{- end }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "typo3.fullname" . }}-keycloak
+  name: keycloak
   labels:
-    {{- include "typo3.labels" . | nindent 4 }}
-    app.kubernetes.io/component: keycloak
+    {{- include "services.labels" (dict "ctx" . "name" "keycloak") | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
@@ -149,5 +132,23 @@ spec:
       targetPort: http
       protocol: TCP
   selector:
-    {{- include "typo3.selectorLabels" (dict "ctx" . "component" "keycloak") | nindent 4 }}
+    {{- include "services.selectorLabels" (dict "ctx" . "name" "keycloak") | nindent 4 }}
+---
+# https://<domain>/ -> Keycloak, through the Gateway ./kate creates for the domain
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: keycloak
+  labels:
+    {{- include "services.labels" (dict "ctx" . "name" "keycloak") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $cfg.gateway }}
+      sectionName: https
+  hostnames:
+    - {{ $cfg.domain | quote }}
+  rules:
+    - backendRefs:
+        - name: keycloak
+          port: {{ $cfg.port }}
 {{- end }}

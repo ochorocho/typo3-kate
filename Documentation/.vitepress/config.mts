@@ -27,7 +27,7 @@ export default withMermaid(defineConfig({
           { text: 'Cluster (kate-infrastructure)', link: 'https://git.ochorocho.dev/ochorocho/kate-infrastructure' },
           { text: 'Dashboard & kubectl', link: '/guide/dashboard' },
           { text: 'TYPO3 on the cluster', link: '/guide/typo3' },
-          { text: 'Optional services: Solr & Keycloak', link: '/guide/services' },
+          { text: 'Shared services: Solr & Keycloak', link: '/guide/services' },
           { text: "Public domain & Let's Encrypt", link: '/guide/public-access' },
           { text: 'Day-to-day operations', link: '/guide/operations' },
           { text: 'Deploy from GitLab CI', link: '/guide/gitlab-ci' },

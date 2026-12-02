@@ -1,0 +1,78 @@
+# Solr and Keycloak for every site of the cluster, in one namespace
+# (kate-services). ./kate installs this chart as release "services" and
+# switches each one on when the first site needs it; Documentation/guide/services.md.
+
+# The sites that may connect: namespaces with these labels (./kate deploy
+# labels every site's namespace), and in them the TYPO3 pods
+sites:
+  namespaceLabels:
+    typo3-kate/site: "true"
+  podLabels:
+    app.kubernetes.io/name: typo3
+
+# The gateway's namespace (Traefik), for the logins in the browser
+gatewayNamespaceLabels:
+  kubernetes.io/metadata.name: kube-system
+
+# -----------------------------------------------------------------------------
+# Solr: search for EXT:solr, standalone ("user-managed") mode, one volume.
+# solr.xml, typo3lib, the configsets and the cores come from the sites'
+# deploys (EXT:solr in their images). No login: the NetworkPolicy lets only
+# the sites' TYPO3 pods in. The image tag must fit the sites' EXT:solr
+# (13.x: 9.x, 14.x: 10.x).
+# -----------------------------------------------------------------------------
+solr:
+  enabled: false
+  image:
+    repository: solr
+    tag: "9.10"
+    pullPolicy: IfNotPresent
+  port: 8983
+  heap: 512m                 # SOLR_HEAP
+  storage:
+    size: 5Gi
+    storageClassName: local-path   # node-local disk, like the MariaDBs'
+  # More environment variables, e.g. SOLR_OPTS
+  extraEnv: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 768Mi
+    limits:
+      memory: 1Gi
+
+# -----------------------------------------------------------------------------
+# Keycloak: identity provider on https://<domain>/, a realm per site.
+# Production mode ("start") on the MariaDB in database.host (from
+# k8s/services/keycloak-mariadb.yaml), behind the Gateway `gateway` in this
+# namespace (./kate creates it with the certificate). The admin is created
+# on the first start. existingSecret keys: db-password, admin-username,
+# admin-password.
+# -----------------------------------------------------------------------------
+keycloak:
+  enabled: false
+  domain: ""                 # required, e.g. auth.example.com
+  gateway: site              # the Gateway (listener "https") for the domain
+  image:
+    repository: quay.io/keycloak/keycloak
+    tag: "26.7"
+    pullPolicy: IfNotPresent
+  port: 8080
+  existingSecret: keycloak
+  database:
+    host: keycloak-mariadb
+    port: 3306
+    name: keycloak
+    user: keycloak
+  # More KC_* settings, e.g. KC_LOG_LEVEL: debug
+  extraEnv: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+# Set by ./kate: a checksum of this chart, so a changed chart is rolled out
+# even when the settings stay the same
+chartChecksum: ""

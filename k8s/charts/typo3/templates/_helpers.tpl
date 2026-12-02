@@ -72,7 +72,7 @@ domain don't send each other's cookies to their hubs */}}
 
 {{/* Keycloak: public base URL without a trailing slash */}}
 {{- define "typo3.keycloakPublicUrl" -}}
-{{- trimSuffix "/" (required "keycloak.publicUrl is required, e.g. https://www.example.com/auth" .Values.keycloak.publicUrl) -}}
+{{- trimSuffix "/" (required "keycloak.publicUrl is required, e.g. https://auth.example.com" .Values.keycloak.publicUrl) -}}
 {{- end -}}
 
 {{- define "typo3.image" -}}
@@ -139,7 +139,7 @@ domain don't send each other's cookies to their hubs */}}
 {{- end }}
 {{- if .Values.solr.enabled }}
 - name: TYPO3_SOLR_HOST
-  value: {{ printf "%s-solr" (include "typo3.fullname" .) | quote }}
+  value: {{ .Values.solr.host | quote }}
 - name: TYPO3_SOLR_PORT
   value: {{ .Values.solr.port | quote }}
 - name: TYPO3_SOLR_SCHEME
@@ -151,7 +151,7 @@ domain don't send each other's cookies to their hubs */}}
 - name: KEYCLOAK_URL
   value: {{ include "typo3.keycloakPublicUrl" . | quote }}
 - name: KEYCLOAK_INTERNAL_URL
-  value: {{ printf "http://%s-keycloak:%v%s" (include "typo3.fullname" .) .Values.keycloak.port .Values.keycloak.path | quote }}
+  value: {{ trimSuffix "/" .Values.keycloak.internalUrl | quote }}
 {{- with .Values.keycloak.realm }}
 - name: KEYCLOAK_REALM
   value: {{ . | quote }}

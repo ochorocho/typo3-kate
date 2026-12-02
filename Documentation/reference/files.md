@@ -78,12 +78,13 @@ kate                           the one script (needs gum): deploy, new, status, 
                                Certificate and /media/ route) for CI. Asks for what is
                                missing, nothing with every argument given
 k8s/                           everything that runs on the cluster
-├── charts/typo3/              Helm chart (from upstream; added: imgproxy, Solr, Keycloak)
+├── charts/typo3/              Helm chart (from upstream; added: imgproxy, connections to Solr and Keycloak)
+├── charts/services/           Helm chart: the shared Solr and Keycloak (namespace kate-services)
+├── services/keycloak-mariadb.yaml  Keycloak's MariaDB in kate-services
 ├── values/cluster.yaml        values for this cluster
 ├── platform/                  MariaDB, Valkey, Garage (S3), RWX volumes, per site namespace
-│   └── optional/keycloak.yaml Keycloak's database in the site's MariaDB (keycloak.enabled only)
 └── bootstrap.sql              first pages for an empty database
-kate-global.example.yaml       template for kate-global.yaml (git-ignored): DNS providers, wildcard, infrastructure:, helm: for every site
+kate-global.example.yaml       template for kate-global.yaml (git-ignored): DNS providers, wildcard, infrastructure:, the shared solr: and keycloak:, helm: for every site
 LICENSE-typo3-k8s-starter      MIT license of the upstream project
 .github/workflows/ci.yml       lint (PHP, shell, Helm, kubeconform), OpenTofu, base images + site image + smoke test
 .github/workflows/base-image.yml  publishes the base image for PHP 8.5 and 8.4 (amd64, arm64): on change and weekly

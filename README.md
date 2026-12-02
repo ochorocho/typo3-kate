@@ -93,6 +93,7 @@ kate-infrastructure's `raspberrypi5.tfvars` targets an 8 GB Pi 5 with Ubuntu Ser
 ./kate status                                      # every site and its state
 ./kate password kate --copy                        # backend password to the clipboard
 ./kate garage kate                                 # Garage's web admin, with its token
+./kate services                                    # the Solr and Keycloak all sites share
 ./kate certificates                                # saved certificate copies (survive cluster rebuilds)
 ./kate reprocess shop                              # make every processed image again (automatic on an imgproxy switch)
 ./kate composer shop require vendor/package        # composer for a site, with its own PHP version
@@ -114,8 +115,10 @@ projects/<name>/       one TYPO3 site each: kate.yaml, composer.json/.lock, conf
 kate                   ./kate deploy | new | status | remove (gum menu without arguments)
 k8s/                   everything that runs on the cluster
 ├── charts/typo3/      Helm chart (from typo3-k8s-starter)
+├── charts/services/   Solr and Keycloak, shared by every site (namespace kate-services)
 ├── values/cluster.yaml  Helm values for this cluster
 ├── platform/          MariaDB, Valkey, Garage (S3) and volumes, per site namespace
+├── services/          Keycloak's MariaDB, in kate-services
 └── bootstrap.sql      first pages for an empty database
 docker/                production image (FrankenPHP, PHP 8.5), built per site
 config/system/         shared by all sites: configuration from env vars

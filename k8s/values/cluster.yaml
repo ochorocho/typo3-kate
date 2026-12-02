@@ -100,12 +100,3 @@ imgproxy:
       ports:
         - protocol: TCP
           port: 8443   # Traefik's websecure entrypoint (443 on the Service)
-
-# Solr and Keycloak, for sites with solr.enabled / keycloak.enabled in their
-# kate.yaml (./kate deploy switches them; Documentation/guide/services.md).
-solr:
-  storage:
-    storageClassName: local-path     # node-local disk, like MariaDB's
-keycloak:
-  existingSecret: typo3-keycloak     # created once by ./kate deploy
-  importConfigMap: keycloak-import   # the site's realm files, from ./kate deploy

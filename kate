@@ -13,9 +13,11 @@
 #              [--namespace <ns>] [--php 8.5|8.4] [--node-ips] [--garage-ui] [--from <site>]
 #   ./kate status
 #   ./kate remove [<site>] [--yes] [--delete-volumes]
-#   ./kate password [<site>] [--copy] [--keycloak]  backend (or Keycloak admin) login
+#   ./kate password [<site>] [--copy]          backend login (--keycloak: Keycloak's admin)
 #   ./kate garage [<site>] [--address <ip>] [--port <n>] [--copy]  Garage's web admin
-#   ./kate solr [<site>] [--address <ip>] [--port <n>]  Solr's admin UI
+#   ./kate services [up [--solr] [--keycloak] | off solr|keycloak | logs <service>]
+#              the Solr and Keycloak every site shares (namespace kate-services)
+#   ./kate solr [--address <ip>] [--port <n>]  the shared Solr's admin UI
 #   ./kate logs [<site>] [<component>] [-f] [--since 1h] [--tail 100]
 #   ./kate certificates                        the saved certificate copies
 #   ./kate reprocess [<site>]                  make every processed image again
@@ -26,7 +28,8 @@
 #   ./kate autocomplete [bash|zsh] [--print]   tab completion for your shell
 #
 # Settings: projects/<site>/kate.yaml (domain, acme.environment, namespace,
-#           nodeIPs, solr:, keycloak:, helm:), ./kate-global.yaml (git-ignored, cluster-wide)
+#           nodeIPs, solr:, keycloak:, helm:), ./kate-global.yaml (git-ignored, cluster-wide;
+#           solr.version and keycloak.domain for the shared services)
 # Cluster:  the kate-infrastructure checkout (infrastructure: in ./kate-global.yaml,
 #           default ../kate-infrastructure)
 # Env:      KUBECONFIG (default <infrastructure>/kubeconfig), REGISTRY (default: its
@@ -150,16 +153,14 @@ load_project() {
   GARAGE_UI="$(setting '.garage.ui // false' false)"
   [[ "${GARAGE_UI}" == true || "${GARAGE_UI}" == false ]] \
     || fail "garage.ui in ${SITE_FILE} must be true or false"
-  # Solr, cores from the site's ddev-typo3-solr file (relative to the site)
+  # The shared Solr, cores from the site's ddev-typo3-solr file (relative to the site)
   SOLR="$(setting '.solr.enabled // false' false)"
   [[ "${SOLR}" == true || "${SOLR}" == false ]] \
     || fail "solr.enabled in ${SITE_FILE} must be true or false"
   SOLR_CONFIG="$(setting '.solr.config // ".ddev/typo3-solr/config.yaml"' .ddev/typo3-solr/config.yaml)"
-  # The Solr image tag: it must fit the site's EXT:solr (13.x: 9.x, 14.x: 10.x)
-  SOLR_VERSION="$(setting '.solr.version // ""' "")"
-  [ -z "${SOLR_VERSION}" ] || [[ "${SOLR_VERSION}" =~ ^[0-9][A-Za-z0-9._-]*$ ]] \
-    || fail "solr.version in ${SITE_FILE}: a tag of the solr image, e.g. \"9.10\""
-  # Keycloak under https://<domain>/auth/, realms from the site's ddev-keycloak folder
+  [ "$(setting '.solr.version // ""' "")" = "" ] \
+    || fail "solr.version in ${SITE_FILE}: every site shares one Solr now, set its version in ./kate-global.yaml (solr.version)"
+  # The shared Keycloak, a realm per site from the site's ddev-keycloak folder
   KEYCLOAK="$(setting '.keycloak.enabled // false' false)"
   [[ "${KEYCLOAK}" == true || "${KEYCLOAK}" == false ]] \
     || fail "keycloak.enabled in ${SITE_FILE} must be true or false"
@@ -198,20 +199,23 @@ solr_check() {
   [ -z "${problems}" ] || fail "${SOLR_CONFIG}: $(paste -sd ';' - <<<"${problems}" | sed 's/;/; /g')"
 }
 
-# keycloak_check: Keycloak needs the site's domain (it lives under /auth/
-# there); realm files to import must be JSON and fit into one ConfigMap
+# keycloak_check: the realm files are realm exports (JSON with a realm name).
+# KEYCLOAK_REALMS: their realm names, one per line ("<name> <file>")
+KEYCLOAK_REALMS=""
 keycloak_check() {
   [ "${KEYCLOAK}" = true ] || return 0
-  [ -n "${DOMAIN}" ] || fail "keycloak.enabled needs a domain in ${SITE_FILE}: Keycloak answers on https://<domain>/auth/"
-  local dir="${PROJECT_DIR}/${KEYCLOAK_IMPORT}" f size=0
+  local dir="${PROJECT_DIR}/${KEYCLOAK_IMPORT}" f realm
+  KEYCLOAK_REALMS=""
   [ -d "${dir}" ] || return 0
   for f in "${dir}"/*.json; do
     [ -f "${f}" ] || continue
-    jq empty "${f}" 2>/dev/null || fail "${KEYCLOAK_IMPORT}/$(basename "${f}") is not valid JSON"
-    size=$((size + $(wc -c <"${f}")))
+    realm="$(jq -r '.realm // ""' "${f}" 2>/dev/null)" || fail "${KEYCLOAK_IMPORT}/$(basename "${f}") is not valid JSON"
+    [[ "${realm}" =~ ^[A-Za-z0-9._-]+$ ]] \
+      || fail "${KEYCLOAK_IMPORT}/$(basename "${f}"): no realm name (\"realm\") of letters, digits and . _ -"
+    [ "${realm}" != master ] || fail "${KEYCLOAK_IMPORT}/$(basename "${f}"): the master realm belongs to Keycloak itself"
+    [[ $'\n'"${KEYCLOAK_REALMS}" != *$'\n'"${realm} "* ]] || fail "realm ${realm} is in two files in ${KEYCLOAK_IMPORT}"
+    KEYCLOAK_REALMS+="${realm} ${f}"$'\n'
   done
-  [ "${size}" -le 921600 ] \
-    || fail "the realm files in ${KEYCLOAK_IMPORT} are $((size / 1024)) KiB: at most 900 KiB fit into the ConfigMap"
 }
 
 # imgproxy_check: a site with imgproxy needs a domain (imgproxy fetches
@@ -319,7 +323,6 @@ cmd_values() {
     .typo3.extraEnv.TYPO3_S3_PUBLIC_URL = strenv(SITE_URL) + "/media/typo3/" |
     .mercure.publicUrl = strenv(SITE_URL) + "/.well-known/mercure" |
     .imgproxy.sourceUrl = strenv(SITE_URL) |
-    .keycloak.publicUrl = strenv(SITE_URL) + "/auth" |
     .httpRoute.parentRefs = env(PARENT_REFS) |
     .httpRoute.hostnames = env(HOSTNAMES)'
 }
@@ -501,8 +504,8 @@ cmd_deploy() {
       "Let's Encrypt: $(if [ -n "$(wildcard_for "${DOMAIN}")" ]; then echo "*.${WILDCARD_DOMAIN} (${WILDCARD_ENVIRONMENT}, ${WILDCARD_PROVIDER:-$(dns_default)})"; elif [ -n "${DOMAIN}" ]; then echo "${ACME_ENVIRONMENT}, DNS provider ${ACME_PROVIDER:-$(dns_default)}"; else echo "-"; fi)" \
       "Node IPs:  ${NODE_IPS}" "PHP:       ${PHP_VERSION}" \
       "Images:    $([ "${IMGPROXY}" = true ] && echo "imgproxy" || echo "ImageMagick 7")" \
-      "Solr:      $([ "${SOLR}" = true ] && echo "on, ${SOLR_VERSION:-chart default} ($(jq -r '[.configsets[].cores[].name] | join(", ")' <<<"${SOLR_SPEC}"))" || echo off)" \
-      "Keycloak:  $([ "${KEYCLOAK}" = true ] && echo "on (https://${DOMAIN}/auth/)" || echo off)" \
+      "Solr:      $([ "${SOLR}" = true ] && echo "shared, cores $(jq -r '[.configsets[].cores[].name] | join(", ")' <<<"${SOLR_SPEC}")" || echo off)" \
+      "Keycloak:  $([ "${KEYCLOAK}" = true ] && echo "shared, realms $(cut -d' ' -f1 <<<"${KEYCLOAK_REALMS}${KEYCLOAK_REALM}" | sort -u | paste -sd ' ' - | sed 's/^ *$/-/')" || echo off)" \
       "Image:     $([ "${build}" = true ] && echo "build a new one" || echo "keep the current one")"
     gum confirm "Deploy?" || fail "cancelled"
   fi
@@ -532,6 +535,11 @@ cmd_deploy() {
     taken="$(jq -r '.[] | select(.nodeIPs) | "\(.project) (namespace \(.ns))"' <<<"${others}")"
     [ -z "${taken}" ] || fail "only one site can answer on the node IPs and ${taken} does: give ${SITE_FILE} a domain"
   fi
+  if [ -n "${DOMAIN}" ] && [ "${DOMAIN}" = "$(kubectl get namespace "${SERVICES_NAMESPACE}" -o json 2>/dev/null \
+      | jq -r '.metadata.annotations["typo3-kate/keycloak-domain"] // ""' || true)" ]; then
+    fail "${DOMAIN} is the shared Keycloak's domain (keycloak.domain in ./kate-global.yaml)"
+  fi
+  services_owner_check
 
   # 1. image
   local digest
@@ -578,6 +586,8 @@ cmd_deploy() {
   kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl annotate namespace "${NAMESPACE}" --overwrite \
     typo3-kate/project="${PROJECT}" typo3-kate/domain="${DOMAIN}" >/dev/null
+  # lets its TYPO3 pods reach the shared Solr and Keycloak
+  kubectl label namespace "${NAMESPACE}" typo3-kate/site=true --overwrite >/dev/null
   if [ "${NODE_IPS}" = true ]; then
     # may attach to public-gateway's https listener, which answers on the node IPs
     kubectl label namespace "${NAMESPACE}" gateway-access=public --overwrite >/dev/null
@@ -637,14 +647,6 @@ cmd_deploy() {
       --arg pub "$(openssl rand -hex 32)" \
       --arg sub "$(openssl rand -hex 32)" \
       '{stringData: {MERCURE_PUBLISHER_JWT_KEY: $pub, MERCURE_SUBSCRIBER_JWT_KEY: $sub}}')" >/dev/null
-  fi
-  # Keycloak's database password and admin: always present, so keycloak.enabled can be switched on any time
-  if ! k get secret typo3-keycloak >/dev/null 2>&1; then
-    k create secret generic typo3-keycloak \
-      --from-literal=db-password="$(openssl rand -hex 24)" \
-      --from-literal=admin-username=admin \
-      --from-literal=admin-password="$(openssl rand -base64 18 | tr -d '/+=')A1." >/dev/null
-    k label secret typo3-keycloak k8s.mariadb.com/watch= >/dev/null
   fi
 
   # 3. routing: Gateway, certificate, media route
@@ -722,11 +724,10 @@ cmd_deploy() {
   k exec garage-0 -- /garage bucket website --allow media >/dev/null
   wait_for "volumes" kubectl -n "${NAMESPACE}" wait pvc/typo3-fileadmin pvc/typo3-typo3temp-assets \
     --for=jsonpath='{.status.phase}'=Bound --timeout=5m
-  if [ "${KEYCLOAK}" = true ]; then
-    k apply -f "${ROOT}/k8s/platform/optional/keycloak.yaml" >/dev/null
-    wait_for "Keycloak's database" kubectl -n "${NAMESPACE}" wait database/keycloak user/keycloak grant/keycloak \
-      --for=condition=Ready --timeout=5m
-    keycloak_import_configmap
+  # The shared Solr and Keycloak the site uses, its realms before TYPO3 starts
+  if [ "${SOLR}" = true ] || [ "${KEYCLOAK}" = true ]; then
+    services_up "${SOLR}" "${KEYCLOAK}"
+    [ "${KEYCLOAK}" = false ] || keycloak_realms
   fi
 
   # 5. first install
@@ -835,10 +836,10 @@ YAML
     coredns_unset "${NAMESPACE}"
   fi
   # Solr and Keycloak on or off, whatever the site's helm: says: the deploy
-  # steps around the release (database, realms, cores) follow kate.yaml
+  # steps around the release (cores, realms) follow kate.yaml
   local service_args=(--set solr.enabled="${SOLR}" --set keycloak.enabled="${KEYCLOAK}")
+  [ "${KEYCLOAK}" = false ] || service_args+=(--set-string keycloak.publicUrl="https://${KEYCLOAK_DOMAIN}")
   [ -z "${KEYCLOAK_REALM}" ] || service_args+=(--set-string keycloak.realm="${KEYCLOAK_REALM}")
-  [ -z "${SOLR_VERSION}" ] || service_args+=(--set-string solr.image.tag="${SOLR_VERSION}")
   helm_values() { if [ -f "$1" ]; then yq '.helm // {}' "$1"; else echo "{}"; fi; }
   helm_values "${KATE_FILE}" > "${WORK_DIR}/cluster-kate.yaml"
   if [ -f "${PROJECT_FILE}" ]; then yq '.helm // {}' <<<"${SITE_SETTINGS}"; else echo "{}"; fi > "${WORK_DIR}/project-kate.yaml"
@@ -874,17 +875,17 @@ YAML
   if [ "${SOLR}" = true ]; then
     step "Solr: configsets and cores from ${SOLR_CONFIG}"
     solr_sync "${image}@${digest}"
-  elif k get pvc "data-${RELEASE}-solr-0" >/dev/null 2>&1; then
-    note "Solr is off; its index stays in PVC data-${RELEASE}-solr-0 (kubectl -n ${NAMESPACE} delete pvc data-${RELEASE}-solr-0 drops it)"
   fi
-  if [ "${KEYCLOAK}" = false ] && k get database keycloak >/dev/null 2>&1; then
-    note "Keycloak is off; its database keycloak stays in the site's MariaDB (Documentation/guide/services.md: drop it)"
-  fi
+  # Switched off: what the site has in the shared services stays
+  local kept
+  kept="$(owned_by "${NAMESPACE}" | { if [ "${SOLR}" = true ]; then grep -v '^solr\.' || true; else cat; fi; } \
+    | { if [ "${KEYCLOAK}" = true ]; then grep -v '^keycloak\.' || true; else cat; fi; } | sed 's/^solr\.core\./Solr core /; s/^keycloak\.realm\./Keycloak realm /' | paste -sd ',' - | sed 's/,/, /g')"
+  [ -z "${kept}" ] || note "Kept in the shared services: ${kept} (./kate remove ${PROJECT} deletes them)"
 
   # summary
   local services=()
-  [ "${KEYCLOAK}" = false ] || services+=("Keycloak: ${site_url}/auth/admin/   ./kate password ${PROJECT} --keycloak")
-  [ "${SOLR}" = false ] || services+=("Solr:     ./kate solr ${PROJECT}   (admin UI through a port-forward)")
+  [ "${KEYCLOAK}" = false ] || services+=("Keycloak: https://${KEYCLOAK_DOMAIN}/admin/   ./kate password --keycloak")
+  [ "${SOLR}" = false ] || services+=("Solr:     ./kate solr   (admin UI through a port-forward)")
   echo >&2
   k get pods -o wide >&2
   local where="${site_url}/"
@@ -897,32 +898,253 @@ YAML
     ${services[@]+"${services[@]}"}
 }
 
-# --- Keycloak and Solr: the deploy steps outside the chart ----------------------------
-# keycloak_import_configmap: the site's realm files (*.json in keycloak.import)
-# as ConfigMap keycloak-import; Keycloak imports them on every start and skips
-# realms it has. Server-side apply: no last-applied annotation (256 KiB limit),
-# and a file that is gone leaves the ConfigMap too.
-keycloak_import_configmap() {
-  local dir="${PROJECT_DIR}/${KEYCLOAK_IMPORT}" args=() f
-  if [ -d "${dir}" ]; then
-    for f in "${dir}"/*.json; do
-      [ -f "${f}" ] && args+=(--from-file="${f}")
-    done
+# --- shared services: Solr and Keycloak in kate-services ---------------------------------
+# One Solr and one Keycloak for every site: chart k8s/charts/services, release
+# "services", switched on by the first site that needs one (or ./kate services
+# up) and only switched off by ./kate services off. A Solr core and a Keycloak
+# realm belong to the site that created it: ConfigMap "owners" in
+# kate-services, keys solr.core.<name> and keycloak.realm.<name>, the site's
+# namespace as value.
+SERVICES_NAMESPACE=kate-services
+SERVICES_RELEASE=services
+SOLR_DATA=/var/solr/data
+ks() { kubectl -n "${SERVICES_NAMESPACE}" "$@"; }
+
+# services_settings: what runs (SOLR_ON, KEYCLOAK_ON, from the release) and
+# how (SOLR_VERSION, KEYCLOAK_DOMAIN, KEYCLOAK_ENVIRONMENT, KEYCLOAK_PROVIDER):
+# from ./kate-global.yaml, else (e.g. CI) from the release
+services_settings() {
+  local released
+  released="$(helm -n "${SERVICES_NAMESPACE}" get values "${SERVICES_RELEASE}" -o json 2>/dev/null || true)"
+  [ -n "${released}" ] && [ "${released}" != null ] || released='{}'
+  SOLR_ON="$(jq -r '.solr.enabled // false' <<<"${released}")"
+  KEYCLOAK_ON="$(jq -r '.keycloak.enabled // false' <<<"${released}")"
+  if [ -f "${KATE_FILE}" ]; then
+    SOLR_VERSION="$(yq -r '.solr.version // ""' "${KATE_FILE}")"
+    KEYCLOAK_DOMAIN="$(yq -r '.keycloak.domain // ""' "${KATE_FILE}")"
+    KEYCLOAK_ENVIRONMENT="$(yq -r '.keycloak.environment // "staging"' "${KATE_FILE}")"
+    KEYCLOAK_PROVIDER="$(yq -r '.keycloak.provider // ""' "${KATE_FILE}")"
+  else
+    SOLR_VERSION="$(jq -r '.solr.image.tag // ""' <<<"${released}")"
+    KEYCLOAK_DOMAIN="$(jq -r '.keycloak.domain // ""' <<<"${released}")"
+    KEYCLOAK_ENVIRONMENT=staging
+    KEYCLOAK_PROVIDER=""
   fi
-  [ ${#args[@]} -gt 0 ] || note "No realm files in ${KEYCLOAK_IMPORT}: create the realm in the admin console"
-  k create configmap keycloak-import ${args[@]+"${args[@]}"} --dry-run=client -o yaml \
-    | k apply --server-side --force-conflicts -f - >/dev/null
+  [ -z "${SOLR_VERSION}" ] || [[ "${SOLR_VERSION}" =~ ^[0-9][A-Za-z0-9._-]*$ ]] \
+    || fail "solr.version in ./kate-global.yaml: a tag of the solr image, e.g. \"9.10\""
+  [ -z "${KEYCLOAK_DOMAIN}" ] || [[ "${KEYCLOAK_DOMAIN}" =~ ^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,}$ ]] \
+    || fail "keycloak.domain in ./kate-global.yaml is not a domain: ${KEYCLOAK_DOMAIN}"
+  [[ "${KEYCLOAK_ENVIRONMENT}" == staging || "${KEYCLOAK_ENVIRONMENT}" == production ]] \
+    || fail "keycloak.environment in ./kate-global.yaml must be staging or production"
+}
+
+# owner <key>: the namespace of the site that owns a core or realm, or nothing
+owner() { ks get configmap owners -o json 2>/dev/null | jq -r --arg k "$1" '.data[$k] // empty' || true; }
+owner_set() {   # <key> <namespace>
+  ks create configmap owners --dry-run=client -o yaml | ks apply -f - >/dev/null
+  ks patch configmap owners --type merge -p "$(jq -nc --arg k "$1" --arg v "$2" '{data: {($k): $v}}')" >/dev/null
+}
+owner_unset() { ks patch configmap owners --type json -p "$(jq -nc --arg k "$1" '[{op: "remove", path: "/data/\($k)"}]')" >/dev/null 2>&1 || true; }
+# owned_by <namespace>: the keys a site owns, one per line
+owned_by() { ks get configmap owners -o json 2>/dev/null | jq -r --arg ns "$1" '.data // {} | to_entries[] | select(.value == $ns) | .key' || true; }
+
+# services_owner_check: none of the site's cores and realms belongs to another
+# site. Before anything is built or changed.
+services_owner_check() {
+  local name key taken=()
+  if [ "${SOLR}" = true ]; then
+    while read -r name; do
+      key="solr.core.${name}"
+      [ -z "$(owner "${key}")" ] || [ "$(owner "${key}")" = "${NAMESPACE}" ] || taken+=("Solr core ${name} (site in namespace $(owner "${key}"))")
+    done < <(jq -r '.configsets[].cores[].name' <<<"${SOLR_SPEC}")
+  fi
+  if [ "${KEYCLOAK}" = true ]; then
+    while read -r name; do
+      [ -n "${name}" ] || continue
+      key="keycloak.realm.${name}"
+      [ -z "$(owner "${key}")" ] || [ "$(owner "${key}")" = "${NAMESPACE}" ] || taken+=("Keycloak realm ${name} (site in namespace $(owner "${key}"))")
+    done < <({ cut -d' ' -f1 <<<"${KEYCLOAK_REALMS}"; echo "${KEYCLOAK_REALM}"; } | sort -u)
+  fi
+  [ ${#taken[@]} -eq 0 ] || fail "already another site's: ${taken[*]}. Core and realm names are unique in the cluster: rename them in the site"
+}
+
+# services_up <solr> <keycloak> (true/false): install or update the release.
+# What runs stays on; true switches it on. Unchanged settings change nothing.
+services_up() {
+  local want_solr="$1" want_keycloak="$2"
+  services_settings
+  [ "${want_solr}" = false ] || SOLR_ON=true
+  [ "${want_keycloak}" = false ] || KEYCLOAK_ON=true
+  if [ "${KEYCLOAK_ON}" = true ] && [ -z "${KEYCLOAK_DOMAIN}" ]; then
+    fail "Keycloak needs its own domain: keycloak.domain in ./kate-global.yaml (e.g. auth.example.com, with a DNS record like the sites')"
+  fi
+  local taken
+  taken="$(kubectl get namespaces -o json | jq -r --arg d "${KEYCLOAK_DOMAIN}" \
+    '.items[] | select($d != "" and .metadata.annotations["typo3-kate/domain"] == $d) | .metadata.annotations["typo3-kate/project"] // .metadata.name')"
+  [ -z "${taken}" ] || fail "keycloak.domain ${KEYCLOAK_DOMAIN} is the domain of site ${taken}: Keycloak needs a name of its own"
+
+  step "Shared services (namespace ${SERVICES_NAMESPACE}): Solr $([ "${SOLR_ON}" = true ] && echo "on, ${SOLR_VERSION:-chart default}" || echo off), Keycloak $([ "${KEYCLOAK_ON}" = true ] && echo "on, https://${KEYCLOAK_DOMAIN}/" || echo off)"
+  kubectl create namespace "${SERVICES_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl annotate namespace "${SERVICES_NAMESPACE}" --overwrite typo3-kate/keycloak-domain="${KEYCLOAK_DOMAIN}" >/dev/null
+  if [ "${KEYCLOAK_ON}" = true ]; then
+    if ! ks get secret keycloak >/dev/null 2>&1; then
+      ks create secret generic keycloak \
+        --from-literal=root-password="$(openssl rand -hex 24)" \
+        --from-literal=db-password="$(openssl rand -hex 24)" \
+        --from-literal=admin-username=admin \
+        --from-literal=admin-password="$(openssl rand -base64 18 | tr -d '/+=')A1." >/dev/null
+      ks label secret keycloak k8s.mariadb.com/watch= >/dev/null
+    fi
+    ks apply -f "${ROOT}/k8s/services/keycloak-mariadb.yaml" >/dev/null
+    wait_for "Keycloak's MariaDB" kubectl -n "${SERVICES_NAMESPACE}" wait mariadb/keycloak-mariadb --for=condition=Ready --timeout=10m
+    wait_for "Keycloak's database" kubectl -n "${SERVICES_NAMESPACE}" wait database/keycloak user/keycloak grant/keycloak \
+      --for=condition=Ready --timeout=5m
+    # Without ./kate-global.yaml (CI) the routing stays as it is
+    if [ -f "${KATE_FILE}" ] || ! ks get gateway site >/dev/null 2>&1; then
+      keycloak_routing
+    fi
+  fi
+
+  services_release
+}
+
+# services_release: the release with SOLR_ON, KEYCLOAK_ON and the settings;
+# nothing happens when they and the chart (its checksum, kept as a value) are
+# what runs already
+services_release() {
+  local values chart
+  chart="$(cd "${ROOT}/k8s/charts/services" && find . -type f | LC_ALL=C sort | xargs cat | openssl dgst -sha256 -r | cut -c1-64)"
+  values="$(jq -nc --argjson solr "${SOLR_ON}" --argjson keycloak "${KEYCLOAK_ON}" \
+    --arg version "${SOLR_VERSION}" --arg domain "${KEYCLOAK_DOMAIN}" --arg chart "${chart}" '
+    {solr: ({enabled: $solr} + (if $version != "" then {image: {tag: $version}} else {} end)),
+     keycloak: ({enabled: $keycloak} + (if $domain != "" then {domain: $domain} else {} end)),
+     chartChecksum: $chart}')"
+  local released deployed
+  released="$(helm -n "${SERVICES_NAMESPACE}" get values "${SERVICES_RELEASE}" -o json 2>/dev/null || echo null)"
+  deployed="$(helm -n "${SERVICES_NAMESPACE}" status "${SERVICES_RELEASE}" -o json 2>/dev/null | jq -r '.info.status // ""' || true)"
+  if [ "${deployed}" = deployed ] && [ "$(jq -S . <<<"${released}")" = "$(jq -S . <<<"${values}")" ]; then
+    note "Unchanged"
+  else
+    jq . <<<"${values}" > "${WORK_DIR}/services.json"
+    wait_for "helm upgrade services (Keycloak's first start takes a few minutes)" \
+      helm upgrade --install "${SERVICES_RELEASE}" "${ROOT}/k8s/charts/services" \
+        --namespace "${SERVICES_NAMESPACE}" --reset-values -f "${WORK_DIR}/services.json" --wait --timeout 15m
+  fi
+}
+
+# keycloak_routing: Gateway "site" and certificate for keycloak.domain in
+# kate-services, the same manifests as a site's (without the media route).
+# Under acme.wildcard it uses the wildcard certificate.
+keycloak_routing() {
+  local domain="${KEYCLOAK_DOMAIN}" wildcard issuer provider args=()
+  wildcard="$(wildcard_for "${domain}")"
+  if [ -n "${wildcard}" ]; then
+    issuer="$(issuer_for "${WILDCARD_ENVIRONMENT}")"
+    provider="${WILDCARD_PROVIDER:-$(dns_default)}"
+    dns_provider_check "${provider}" "acme.wildcard.provider"
+    args=(--hostname "${domain}" --certificate-ref gateway-system/wildcard-tls)
+    restore_certificate gateway-system wildcard-tls "*.${wildcard}" "${issuer}" "wildcard.${wildcard}" \
+      || warn_new_production "${issuer}" gateway-system wildcard-tls "*.${wildcard}" "acme.wildcard.environment in ./kate-global.yaml"
+    wildcard_manifests "${wildcard}" "${issuer}" "${provider}" | kubectl apply -f - >/dev/null
+    grant_manifest "${SERVICES_NAMESPACE}" | kubectl apply -f - >/dev/null
+  else
+    issuer="$(issuer_for "${KEYCLOAK_ENVIRONMENT}")"
+    provider="${KEYCLOAK_PROVIDER:-$(dns_default)}"
+    dns_provider_check "${provider}" "keycloak.provider in ./kate-global.yaml"
+    args=(--hostname "${domain}" --issuer "${issuer}" --dns-provider "${provider}")
+    restore_certificate "${SERVICES_NAMESPACE}" site-tls "${domain}" "${issuer}" "${domain}" \
+      || warn_new_production "${issuer}" "${SERVICES_NAMESPACE}" site-tls "${domain}" "keycloak.environment in ./kate-global.yaml"
+    kubectl -n gateway-system delete referencegrant "site-${SERVICES_NAMESPACE}" --ignore-not-found >/dev/null
+  fi
+  cmd_manifests "${args[@]}" | yq 'select(.kind != "HTTPRoute")' | ks apply -f - >/dev/null
+  if [ -n "${wildcard}" ]; then
+    wait_for "Let's Encrypt certificate for *.${wildcard} (DNS-01, a few minutes the first time)" \
+      "$0" __wait-certificate gateway-system wildcard \
+      || certificate_failed gateway-system wildcard "*.${wildcard}" "acme.wildcard.environment in ./kate-global.yaml"
+    save_certificate gateway-system wildcard-tls "wildcard.${wildcard}"
+    if ks get certificate site >/dev/null 2>&1; then
+      save_certificate "${SERVICES_NAMESPACE}" site-tls "${domain}"
+      ks delete certificate site >/dev/null
+      ks delete secret site-tls --ignore-not-found >/dev/null
+    fi
+  else
+    wait_for "Let's Encrypt certificate for ${domain} (DNS-01, a few minutes the first time)" \
+      "$0" __wait-certificate "${SERVICES_NAMESPACE}" site \
+      || certificate_failed "${SERVICES_NAMESPACE}" site "${domain}" "keycloak.environment in ./kate-global.yaml"
+    save_certificate "${SERVICES_NAMESPACE}" site-tls "${domain}"
+  fi
+  wait_for "Gateway" kubectl -n "${SERVICES_NAMESPACE}" wait gateway/site --for=condition=Programmed --timeout=2m
+}
+
+# kcadm <args>: Keycloak's admin CLI in its pod, logged in as the admin it
+# created on its first start (from its environment, nothing passes through here)
+kcadm() {
+  ks exec deploy/keycloak -c keycloak -- /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config </dev/null
+}
+kcadm_login() {
+  # shellcheck disable=SC2016 # expanded by Keycloak's shell
+  ks exec deploy/keycloak -c keycloak -- sh -c '/opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config \
+      --server http://localhost:8080 --realm master \
+      --user "${KC_BOOTSTRAP_ADMIN_USERNAME}" --password "${KC_BOOTSTRAP_ADMIN_PASSWORD}"' >/dev/null 2>&1 \
+    || fail "kcadm.sh can't log in to Keycloak with the admin from its first start (password changed in the console?)"
+}
+
+# keycloak_realms: the site's realm files as realms, each created once (an
+# existing realm is never changed: edit it in the admin console). The realms
+# become the site's, and so does keycloak.realm.
+keycloak_realms() {
+  kcadm_login
+  local realm file created=()
+  while read -r realm file; do
+    [ -n "${realm}" ] || continue
+    if ! kcadm get "realms/${realm}" >/dev/null 2>&1; then
+      ks exec -i deploy/keycloak -c keycloak -- /opt/keycloak/bin/kcadm.sh create realms -f - --config /tmp/kcadm.config \
+        < "${file}" >/dev/null || fail "Keycloak did not take ${KEYCLOAK_IMPORT}/$(basename "${file}")"
+      created+=("${realm}")
+    fi
+    owner_set "keycloak.realm.${realm}" "${NAMESPACE}"
+  done <<<"${KEYCLOAK_REALMS}"
+  if [ -n "${KEYCLOAK_REALM}" ]; then
+    kcadm get "realms/${KEYCLOAK_REALM}" >/dev/null 2>&1 \
+      || note "Realm ${KEYCLOAK_REALM} (keycloak.realm) doesn't exist yet: create it in the admin console, or add its export to ${KEYCLOAK_IMPORT}"
+    owner_set "keycloak.realm.${KEYCLOAK_REALM}" "${NAMESPACE}"
+  fi
+  [ -n "${KEYCLOAK_REALMS}${KEYCLOAK_REALM}" ] || note "No realm files in ${KEYCLOAK_IMPORT} and no keycloak.realm: create the site's realm in the admin console"
+  [ ${#created[@]} -eq 0 ] || note "Keycloak realms created: ${created[*]}"
+}
+
+# services_forget <namespace>: delete what a removed site has in the shared
+# services: its Solr cores (with their index) and its Keycloak realms
+services_forget() {
+  local key name what login=false
+  while read -r key; do
+    [ -n "${key}" ] || continue
+    name="${key#*.*.}"
+    case "${key}" in
+      solr.core.*)
+        what="Solr core"
+        ! ks get pod solr-0 >/dev/null 2>&1 \
+          || solr_api "action=UNLOAD&core=${name}&deleteInstanceDir=true" >/dev/null ;;
+      keycloak.realm.*)
+        what="Keycloak realm"
+        if ks get deployment keycloak >/dev/null 2>&1; then
+          [ "${login}" = true ] || { kcadm_login; login=true; }
+          kcadm delete "realms/${name}" >/dev/null 2>&1 || true
+        fi ;;
+    esac
+    owner_unset "${key}"
+    note "Deleted ${what:-${key}} ${name} from the shared services"
+  done < <(owned_by "$1")
 }
 
 # solr_sync <image>: what ddev-typo3-solr's `solrctl apply` does, for the
-# running release. Copies solr.xml, typo3lib and the configsets named in the
+# shared Solr. Copies solr.xml, typo3lib and the configsets named in the
 # cores file (SOLR_SPEC) from a pod of <image> into the Solr volume, then
-# creates the missing cores. Only what changed is copied (checksums in
+# creates the missing cores (checksums of what was copied are kept in
 # /var/solr/data/.kate). Solr restarts only for a new solr.xml or typo3lib
-# (first deploy, EXT:solr update); a changed configset reloads its cores.
-# Cores and configsets are never deleted.
-SOLR_DATA=/var/solr/data
-solr_exec() { k exec "${RELEASE}-solr-0" -c solr -- "$@"; }
+# (first deploy, EXT:solr update), for every site; a changed configset reloads
+# the cores that use it.
+solr_exec() { ks exec solr-0 -c solr -- "$@"; }
 # solr_api <query>: Core Admin API, JSON (also for errors)
 solr_api() { solr_exec wget -qO- --content-on-error "http://localhost:8983/solr/admin/cores?${1}&wt=json" || true; }
 
@@ -937,12 +1159,12 @@ solr_core_loaded() {
     jq -e --arg c "$1" '.status[$c].name != null' <<<"${status}" >/dev/null 2>&1 && return 0
     sleep 2
   done
-  fail "Solr core $1 has not loaded after 2 minutes: ./kate logs ${PROJECT} solr"
+  fail "Solr core $1 has not loaded after 2 minutes: ./kate services logs solr"
 }
 
 solr_sync() {
   local image="$1" pod
-  wait_for "Solr" kubectl -n "${NAMESPACE}" rollout status "statefulset/${RELEASE}-solr" --timeout=5m
+  wait_for "Solr" kubectl -n "${SERVICES_NAMESPACE}" rollout status statefulset/solr --timeout=5m
   # A TYPO3 pod of this release's image (not one that is going away)
   pod="$(k get pods -l "app.kubernetes.io/instance=${RELEASE}" -o json | jq -r --arg image "${image}" '
     [.items[] | select(.metadata.labels["app.kubernetes.io/component"] | IN("backend", "frontend"))
@@ -969,7 +1191,7 @@ solr_sync() {
     note "Copying ${path}"
     # shellcheck disable=SC2016 # expanded by Solr's shell
     k exec "${pod}" -- tar -C "/app/$(dirname "${path}")" -cf - "$(basename "${path}")" \
-      | k exec -i "${RELEASE}-solr-0" -c solr -- sh -c 'set -e
+      | ks exec -i solr-0 -c solr -- sh -c 'set -e
           incoming="$1/.kate/incoming"
           rm -rf "${incoming}" && mkdir -p "${incoming}" && tar -C "${incoming}" -xf -
           rm -rf "$2" && mkdir -p "$(dirname "$2")" && mv "${incoming}/$3" "$2"
@@ -990,14 +1212,14 @@ solr_sync() {
   done < <(jq -r '.configsets[] | .name as $set | .cores[] | "\(.name) \($set) \(.schema)"' <<<"${SOLR_SPEC}")
 
   if [ "${restart}" = true ]; then
-    note "Restarting Solr (new solr.xml, typo3lib or configset of a core)"
-    k delete pod "${RELEASE}-solr-0" >/dev/null
+    note "Restarting Solr for every site (new solr.xml, typo3lib or configset of a core)"
+    ks delete pod solr-0 >/dev/null
     local _
     for _ in $(seq 1 60); do
-      k get pod "${RELEASE}-solr-0" >/dev/null 2>&1 && break
+      ks get pod solr-0 >/dev/null 2>&1 && break
       sleep 2
     done
-    wait_for "Solr" kubectl -n "${NAMESPACE}" wait "pod/${RELEASE}-solr-0" --for=condition=Ready --timeout=5m
+    wait_for "Solr" kubectl -n "${SERVICES_NAMESPACE}" wait pod/solr-0 --for=condition=Ready --timeout=5m
   fi
 
   # Cores: create the missing ones, reload those of a changed configset. A
@@ -1005,6 +1227,7 @@ solr_sync() {
   # loaded its cores, so wait for each one (or its load error).
   local response created=() reloaded=()
   while read -r core set schema; do
+    owner_set "solr.core.${core}" "${NAMESPACE}"
     if solr_exec test -f "${SOLR_DATA}/${core}/core.properties" 2>/dev/null; then
       solr_core_loaded "${core}"
       [ "${restart}" = false ] && [[ " ${changed[*]} " == *" configset-${set} "* ]] || continue
@@ -1578,12 +1801,13 @@ cmd_status() {
     elif kubectl -n "${NAMESPACE}" get statefulset garage >/dev/null 2>&1; then
       garage="off"
     fi
-    services="$(kubectl -n "${NAMESPACE}" get statefulsets,deployments -l "app.kubernetes.io/instance=${RELEASE}" -o json \
-      | jq -r '[.items[].metadata.labels["app.kubernetes.io/component"] | select(. == "solr" or . == "keycloak")] | sort | join(" + ") | if . == "" then "-" else . end')"
+    services="$(helm -n "${NAMESPACE}" get values "${RELEASE}" -o json 2>/dev/null \
+      | jq -r '[if .solr.enabled then "solr" else empty end, if .keycloak.enabled then "keycloak" else empty end] | join(" + ") | if . == "" then "-" else . end' || echo "-")"
     rows+=("${PROJECT},${NAMESPACE},${DOMAIN:-node IPs},${state},${cert:-?},${pods},${garage},${services}")
   done
   printf '%s\n' "${rows[@]}" | gum table --print --separator "," --columns "Site,Namespace,Domain,Release,Certificate,Pods,Garage UI,Services"
   note "Garage UI: ./kate garage <site> opens it on the site's port, with the token (garage.ui: true in its kate.yaml)"
+  note "Services: the shared Solr and Keycloak a site uses (./kate services shows them)"
 }
 
 # --- in-cluster DNS for imgproxy -------------------------------------------------------
@@ -1655,34 +1879,37 @@ cmd_password() {
     case "${arg}" in
       --copy) copy=true ;;
       --keycloak) keycloak=true ;;
-      -*) fail "Usage: ./kate password [<site>] [--copy] [--keycloak]" ;;
+      -*) fail "Usage: ./kate password [<site>] [--copy], or ./kate password --keycloak [--copy]" ;;
       *) [ -z "${project}" ] || fail "one site at a time"; project="${arg}" ;;
     esac
   done
-  need kubectl jq yq
+  need kubectl helm jq yq
   local clip=""
   [ "${copy}" = false ] || clip="$(clipboard_cmd)"
+  [ "${keycloak}" = false ] || [ -z "${project}" ] || fail "--keycloak takes no site: one Keycloak for every site"
   connect
-  if [ -z "${project}" ]; then
-    local deployed
-    deployed="$(deployed_sites)"
-    [ -n "${deployed}" ] || fail "no deployed site found"
-    # shellcheck disable=SC2086 # one site per line
-    project="$(ask_choose "<site>" "$([ "${keycloak}" = true ] && echo "Keycloak admin" || echo "Backend") login of which site?" ${deployed})"
-  fi
-  site_namespace "${project}"
 
-  local user password domain url label=Backend
-  domain="$(kubectl get namespace "${NAMESPACE}" -o json | jq -r '.metadata.annotations["typo3-kate/domain"] // ""')"
+  local user password url label=Backend
   if [ "${keycloak}" = true ]; then
-    # The admin Keycloak created on its first start (keycloak.enabled)
-    k get deployment "${RELEASE}-keycloak" >/dev/null 2>&1 \
-      || fail "Keycloak is off for ${project}: set keycloak.enabled: true in its kate.yaml, then ./kate deploy ${project}"
+    # The admin the shared Keycloak created on its first start
+    ks get deployment keycloak >/dev/null 2>&1 \
+      || fail "Keycloak is not running: keycloak.enabled: true in a site's kate.yaml and ./kate deploy, or ./kate services up --keycloak"
     label=Keycloak
-    user="$(secret_value typo3-keycloak admin-username)"
-    password="$(secret_value typo3-keycloak admin-password)"
-    url="https://${domain}/auth/admin/"
+    NAMESPACE="${SERVICES_NAMESPACE}"
+    user="$(secret_value keycloak admin-username)"
+    password="$(secret_value keycloak admin-password)"
+    url="https://$(helm -n "${SERVICES_NAMESPACE}" get values "${SERVICES_RELEASE}" -o json | jq -r '.keycloak.domain')/admin/"
   else
+    if [ -z "${project}" ]; then
+      local deployed
+      deployed="$(deployed_sites)"
+      [ -n "${deployed}" ] || fail "no deployed site found"
+      # shellcheck disable=SC2086 # one site per line
+      project="$(ask_choose "<site>" "Backend login of which site?" ${deployed})"
+    fi
+    site_namespace "${project}"
+    local domain
+    domain="$(kubectl get namespace "${NAMESPACE}" -o json | jq -r '.metadata.annotations["typo3-kate/domain"] // ""')"
     k get secret typo3-admin >/dev/null 2>&1 || fail "no Secret typo3-admin in ${NAMESPACE}"
     user="$(secret_value typo3-admin username)"
     password="$(secret_value typo3-admin password)"
@@ -1772,40 +1999,112 @@ cmd_garage() {
   k port-forward --address "${address}" pod/garage-0 "${port}:3903" >/dev/null
 }
 
-# --- solr: Solr's admin UI for a site ----------------------------------------------------
-# solr_port <namespace>: the site's local port for it, the same every time
-solr_port() { echo $((38000 + $(printf '%s' "$1" | cksum | cut -d' ' -f1) % 1000)); }
-
+# --- solr: the shared Solr's admin UI ------------------------------------------------
 # Solr has no login: the UI is only reachable through this port-forward
 cmd_solr() {
-  local project="" address=127.0.0.1 port=""
+  local address=127.0.0.1 port=38983
   while [ $# -gt 0 ]; do
     case "$1" in
       --address) [ $# -ge 2 ] || fail "--address needs an IP address"; address="$2"; shift ;;
       --port) [ $# -ge 2 ] || fail "--port needs a number"; port="$2"; shift ;;
-      -*) fail "Usage: ./kate solr [<site>] [--address <ip>] [--port <n>]" ;;
-      *) [ -z "${project}" ] || fail "unexpected '$1': ./kate solr takes one site"
-         project="$1" ;;
+      *) fail "Usage: ./kate solr [--address <ip>] [--port <n>] (one Solr for every site)" ;;
     esac
     shift
   done
-  [ -z "${port}" ] || { [[ "${port}" =~ ^[0-9]+$ ]] && [ "${port}" -ge 1024 ] && [ "${port}" -le 65535 ]; } \
+  { [[ "${port}" =~ ^[0-9]+$ ]] && [ "${port}" -ge 1024 ] && [ "${port}" -le 65535 ]; } \
     || fail "--port must be a number from 1024 to 65535, not '${port}'"
   need kubectl jq yq
   connect
-  if [ -z "${project}" ]; then
-    local deployed
-    deployed="$(deployed_sites)"
-    [ -n "${deployed}" ] || fail "no deployed site found"
-    # shellcheck disable=SC2086 # one site per line
-    project="$(ask_choose "<site>" "Solr of which site?" ${deployed})"
-  fi
-  site_namespace "${project}"
-  k get statefulset "${RELEASE}-solr" >/dev/null 2>&1 \
-    || fail "Solr is off for ${project}: set solr.enabled: true in its kate.yaml, then ./kate deploy ${project}"
-  [ -n "${port}" ] || port="$(solr_port "${NAMESPACE}")"
+  ks get statefulset solr >/dev/null 2>&1 \
+    || fail "Solr is not running: solr.enabled: true in a site's kate.yaml and ./kate deploy, or ./kate services up --solr"
   gum style --border rounded --padding "0 1" >&2 "Solr admin: http://${address}:${port}/solr/" "Ctrl-C ends it."
-  k port-forward --address "${address}" "svc/${RELEASE}-solr" "${port}:8983" >/dev/null
+  ks port-forward --address "${address}" svc/solr "${port}:8983" >/dev/null
+}
+
+# --- services: the shared Solr and Keycloak ------------------------------------------
+# services_users <solr|keycloak>: the sites whose release uses it
+services_users() {
+  local ns
+  for ns in $(kubectl get namespaces -l typo3-kate/site=true -o jsonpath='{.items[*].metadata.name}'); do
+    helm -n "${ns}" get values "${RELEASE}" -o json 2>/dev/null | jq -e --arg s "$1" '.[$s].enabled == true' >/dev/null 2>&1 \
+      && kubectl get namespace "${ns}" -o json | jq -r '.metadata.annotations["typo3-kate/project"] // .metadata.name'
+  done
+  return 0
+}
+
+cmd_services() {
+  local usage="Usage: ./kate services [up [--solr] [--keycloak] | off solr|keycloak | logs solr|keycloak|mariadb [-f] [--since <duration>] [--tail <lines>]]"
+  local action="${1:-status}"
+  [ $# -eq 0 ] || shift
+  need kubectl helm jq yq
+  case "${action}" in
+    status)
+      [ $# -eq 0 ] || fail "${usage}"
+      connect
+      services_settings
+      local solr_pods keycloak_pods
+      solr_pods="$(ks get pods -l app.kubernetes.io/name=solr -o json 2>/dev/null | jq -r '[.items[] | select(all(.status.containerStatuses[]?; .ready))] | length' || echo 0)"
+      keycloak_pods="$(ks get pods -l app.kubernetes.io/name=keycloak -o json 2>/dev/null | jq -r '[.items[] | select(all(.status.containerStatuses[]?; .ready))] | length' || echo 0)"
+      {
+        echo "Solr,$([ "${SOLR_ON}" = true ] && echo "on (${solr_pods} ready)" || echo off),${SOLR_VERSION:-chart default},./kate solr,$(services_users solr | paste -sd ' ' -)"
+        echo "Keycloak,$([ "${KEYCLOAK_ON}" = true ] && echo "on (${keycloak_pods} ready)" || echo off),${KEYCLOAK_DOMAIN:+https://${KEYCLOAK_DOMAIN}/},./kate password --keycloak,$(services_users keycloak | paste -sd ' ' -)"
+      } | gum table --print --separator "," --columns "Service,State,Version / URL,Admin,Sites"
+      local owners
+      owners="$(ks get configmap owners -o json 2>/dev/null | jq -r '.data // {} | to_entries | sort_by(.key)[]
+        | "\(.key | sub("^solr\\.core\\."; "Solr core,") | sub("^keycloak\\.realm\\."; "Keycloak realm,")),\(.value)"' || true)"
+      [ -z "${owners}" ] || gum table --print --separator "," --columns "Kind,Name,Site namespace" <<<"${owners}"
+      ;;
+    up)
+      local solr=false keycloak=false arg
+      for arg in "$@"; do
+        case "${arg}" in
+          --solr) solr=true ;;
+          --keycloak) keycloak=true ;;
+          *) fail "${usage}" ;;
+        esac
+      done
+      need openssl
+      connect
+      wildcard_from_cluster
+      services_up "${solr}" "${keycloak}"
+      ;;
+    off)
+      [ $# -eq 1 ] && [[ "$1" == solr || "$1" == keycloak ]] || fail "${usage}"
+      connect
+      local users
+      users="$(services_users "$1" | paste -sd ' ' -)"
+      [ -z "${users}" ] || fail "$1 is in use by: ${users}. Set $1.enabled: false in their kate.yaml and deploy them first"
+      services_settings
+      if [ "$1" = solr ]; then SOLR_ON=false; else KEYCLOAK_ON=false; fi
+      step "Switching $1 off (its data stays: Solr's volume, Keycloak's MariaDB)"
+      services_release
+      ;;
+    logs)
+      local component="" follow=false since="" tail=100
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -f | --follow) follow=true; shift ;;
+          --since) [ $# -ge 2 ] || fail "${usage}"; since="$2"; shift 2 ;;
+          --tail) [ $# -ge 2 ] || fail "${usage}"; tail="$2"; shift 2 ;;
+          solr | keycloak | mariadb) [ -z "${component}" ] || fail "${usage}"; component="$1"; shift ;;
+          *) fail "${usage}" ;;
+        esac
+      done
+      [[ "${tail}" =~ ^-?[0-9]+$ ]] || fail "--tail takes a number of lines (-1: all)"
+      if [ -z "${component}" ]; then
+        component="$(ask_choose "solr, keycloak or mariadb" "Logs of which service?" solr keycloak mariadb)"
+      fi
+      local selector="app.kubernetes.io/name=${component}"
+      [ "${component}" != mariadb ] || selector="app.kubernetes.io/instance=keycloak-mariadb"
+      connect
+      [ -n "$(ks get pods -l "${selector}" -o name 2>/dev/null)" ] || fail "no ${component} pods in ${SERVICES_NAMESPACE}"
+      local args=(--prefix --all-containers --ignore-errors --tail="${tail}")
+      [ -z "${since}" ] || args+=(--since="${since}")
+      [ "${follow}" = false ] || args+=(--follow)
+      ks logs -l "${selector}" "${args[@]}"
+      ;;
+    *) fail "${usage}" ;;
+  esac
 }
 
 # composer_auth: logins for private Composer repositories, as JSON: COMPOSER_AUTH
@@ -1907,7 +2206,7 @@ cmd_reprocess() {
 log_selector() {
   case "$1" in
     typo3) echo "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/name=typo3" ;;
-    frontend | backend | messenger | scheduler | mercure | migrations | solr | keycloak)
+    frontend | backend | messenger | scheduler | mercure | migrations)
       echo "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=$1" ;;
     mariadb) echo "app.kubernetes.io/instance=typo3-mariadb" ;;
     valkey) echo "app.kubernetes.io/instance=typo3-valkey" ;;
@@ -1916,7 +2215,7 @@ log_selector() {
     *) return 1 ;;
   esac
 }
-LOG_COMPONENTS="typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage solr keycloak"
+LOG_COMPONENTS="typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage"
 
 cmd_logs() {
   local usage="Usage: ./kate logs [<site>] [<component>] [-f|--follow] [--since <duration>] [--tail <lines>]"
@@ -2034,7 +2333,9 @@ cmd_remove() {
     fi
   fi
 
-  local lines=("Site ${project}: namespace ${NAMESPACE} with its database, files and Secrets (Solr's index and Keycloak's data too)")
+  local lines=("Site ${project}: namespace ${NAMESPACE} with its database, files and Secrets") shared
+  shared="$(owned_by "${NAMESPACE}" | sed 's/^solr\.core\./Solr core /; s/^keycloak\.realm\./Keycloak realm /' | paste -sd ',' - | sed 's/,/, /g')"
+  [ -z "${shared}" ] || lines+=("In the shared services: ${shared}")
   if [ -n "${pvs}" ]; then
     local line
     while read -r line; do lines+=("  volume ${line}"); done <<<"${pvs}"
@@ -2073,6 +2374,7 @@ cmd_remove() {
     note "Certificate for ${site_domain} kept in ${CERT_DIR} and the namespace ${CERT_NAMESPACE}"
   fi
 
+  services_forget "${NAMESPACE}"
   wait_for "helm uninstall" sh -c "helm -n '${NAMESPACE}' uninstall '${RELEASE}' --wait 2>/dev/null || true"
   wait_for "deleting namespace ${NAMESPACE}" kubectl delete namespace "${NAMESPACE}" --wait --timeout=10m
 
@@ -2116,7 +2418,7 @@ _kate() {
     [ "${site}" = kate ] || deployable="${deployable} ${site}"
   done
   if [ "${COMP_CWORD}" -eq 1 ]; then
-    words="deploy new status logs password garage solr certificates reprocess composer dns remove values manifests autocomplete help"
+    words="deploy new status logs password garage services solr certificates reprocess composer dns remove values manifests autocomplete help"
   else
     case "${cmd}:${prev}" in
       new:--acme) words="staging production" ;;
@@ -2124,7 +2426,7 @@ _kate() {
       new:--from) words="${sites}" ;;
       deploy:--site-config) mapfile -t COMPREPLY < <(compgen -f -- "${cur}"); return ;;
       manifests:--issuer) words="letsencrypt letsencrypt-staging" ;;
-      new:--domain | new:--namespace | values:--hostname | manifests:--hostname | logs:--since | logs:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port | solr:--address | solr:--port) COMPREPLY=(); return ;;
+      new:--domain | new:--namespace | values:--hostname | manifests:--hostname | logs:--since | logs:--tail | services:--since | services:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port | solr:--address | solr:--port) COMPREPLY=(); return ;;
       *)
         case "${cmd}" in
           deploy) words="${deployable} --all --no-build --site-dir --site-config" ;;
@@ -2132,7 +2434,14 @@ _kate() {
           remove) words="${sites} --yes --delete-volumes" ;;
           password) words="${sites} --copy --keycloak" ;;
           garage) words="${sites} --address --port --copy" ;;
-          solr) words="${sites} --address --port" ;;
+          solr) words="--address --port" ;;
+          services)
+            case "${COMP_WORDS[2]:-}" in
+              up) words="--solr --keycloak" ;;
+              off) words="solr keycloak" ;;
+              logs) words="solr keycloak mariadb -f --since --tail" ;;
+              *) words="up off logs" ;;
+            esac ;;
           reprocess) words="${sites}" ;;
           composer)
             if [ "${COMP_CWORD}" -eq 2 ]; then words="${sites}"
@@ -2141,7 +2450,7 @@ _kate() {
           logs)
             # the site first, then the component
             if [ "${COMP_CWORD}" -eq 2 ]; then words="${sites} -f --since --tail"
-            else words="typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage solr keycloak -f --since --tail"; fi ;;
+            else words="typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage -f --since --tail"; fi ;;
           values) words="--hostname --node-ips" ;;
           manifests) words="--hostname --issuer --node-ips" ;;
           autocomplete) words="bash zsh --print" ;;
@@ -2169,9 +2478,10 @@ _kate() {
       'deploy:build and roll out a site'
       'new:create a site from projects/_example'
       'status:every site and its state'
-      'password:backend login of a site'
+      'password:backend login of a site (--keycloak: Keycloak admin)'
       'garage:the Garage web admin of a site'
-      'solr:the Solr admin UI of a site'
+      'services:the shared Solr and Keycloak'
+      'solr:the shared Solr admin UI'
       'logs:what the pods of a site write'
       'certificates:the saved certificate copies'
       'reprocess:make every processed image of a site again'
@@ -2192,7 +2502,7 @@ _kate() {
     new:--from) compadd -a sites; return ;;
     deploy:--site-config) _files; return ;;
     manifests:--issuer) compadd letsencrypt letsencrypt-staging; return ;;
-    new:--domain|new:--namespace|values:--hostname|manifests:--hostname|logs:--since|logs:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port|solr:--address|solr:--port) _message 'value'; return ;;
+    new:--domain|new:--namespace|values:--hostname|manifests:--hostname|logs:--since|logs:--tail|services:--since|services:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port|solr:--address|solr:--port) _message 'value'; return ;;
   esac
   case "${cmd}" in
     deploy) compadd -- ${sites:#kate}; compadd -- --all --no-build --site-dir --site-config ;;
@@ -2200,7 +2510,14 @@ _kate() {
     remove) compadd -a sites; compadd -- --yes --delete-volumes ;;
     password) compadd -a sites; compadd -- --copy --keycloak ;;
     garage) compadd -a sites; compadd -- --address --port --copy ;;
-    solr) compadd -a sites; compadd -- --address --port ;;
+    solr) compadd -- --address --port ;;
+    services)
+      case "${words[3]}" in
+        up) compadd -- --solr --keycloak ;;
+        off) compadd solr keycloak ;;
+        logs) compadd solr keycloak mariadb; compadd -- -f --since --tail ;;
+        *) (( CURRENT == 3 )) && compadd up off logs ;;
+      esac ;;
     reprocess) compadd -a sites ;;
     composer)
       if (( CURRENT == 3 )); then compadd -a sites
@@ -2208,7 +2525,7 @@ _kate() {
     dns) compadd -- --ip --ttl --yes ;;
     logs)
       if (( CURRENT == 3 )); then compadd -a sites
-      else compadd typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage solr keycloak; fi
+      else compadd typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage; fi
       compadd -- -f --since --tail ;;
     values) compadd -- --hostname --node-ips ;;
     manifests) compadd -- --hostname --issuer --node-ips ;;
@@ -2259,13 +2576,13 @@ cmd_autocomplete() {
 }
 
 # --- main ------------------------------------------------------------------------------
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 
 command="${1:-}"
 [ $# -eq 0 ] || shift
 if [ -z "${command}" ]; then
   interactive || { usage; exit 1; }
-  command="$(gum choose --header "typo3-kate" deploy new status logs password garage solr certificates reprocess dns remove autocomplete help)"
+  command="$(gum choose --header "typo3-kate" deploy new status logs password garage services solr certificates reprocess dns remove autocomplete help)"
 fi
 case "${command}" in
   deploy) cmd_deploy "$@" ;;
@@ -2274,6 +2591,7 @@ case "${command}" in
   remove) cmd_remove "$@" ;;
   password) cmd_password "$@" ;;
   garage) cmd_garage "$@" ;;
+  services) cmd_services "$@" ;;
   solr) cmd_solr "$@" ;;
   logs) cmd_logs "$@" ;;
   certificates) cmd_certificates "$@" ;;
