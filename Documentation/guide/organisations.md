@@ -89,7 +89,8 @@ The command creates what the credentials need, once for the cluster and once for
 
 - a ServiceAccount `deployer` in the organisation's services namespace, with a token
 - inside a namespace it can do everything `./kate` needs, but only through a binding it creates for itself there
-- two admission policies limit its cluster-wide rights: it creates, changes and deletes only namespaces labelled with its organisation, and binds only itself, only in those
+- in those namespaces it can also give an app's own ServiceAccounts Roles (charts such as openDesk's bring Roles for leader election and bootstrap jobs); Kubernetes lets it grant only rights it holds there itself
+- two admission policies limit its cluster-wide rights: it creates, changes and deletes only namespaces labelled with its organisation, and binds only itself, or a Role to ServiceAccounts of the same namespace, only in those
 
 What such credentials can't do:
 
@@ -100,6 +101,8 @@ What such credentials can't do:
 | put its namespace into another organisation's Headlamp project | the admission policy allows only its own organisation in `headlamp.dev/project-id` |
 | run a privileged pod | every namespace of an organisation enforces the `baseline` pod security level |
 | create a services namespace (`org-…`) | they hold the deployers' tokens; the cluster admin creates them |
+| give anyone more rights than it has | its Roles pass Kubernetes' escalation check (it has no `escalate` or `bind` on Roles); it binds no ClusterRole but its own, and no user, group or ServiceAccount of another namespace |
+| bind an app's Role in a services namespace | they hold the deployers' tokens |
 
 ### What stays with the cluster admin
 

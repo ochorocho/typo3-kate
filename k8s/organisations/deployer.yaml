@@ -9,11 +9,15 @@
 #  - it may bind itself into a namespace: only into those, only to
 #    kate-org-namespace
 # Everything in a namespace goes through that binding, so it reads and writes
-# nothing in another organisation's namespaces.
+# nothing in another organisation's namespaces. In its namespaces it may also
+# give the apps' own ServiceAccounts Roles (charts like openDesk's bring them):
+# Kubernetes lets it grant only rights it holds there itself, and the policy
+# lets it bind only that namespace's ServiceAccounts.
 ---
 # In each of the organisation's namespaces (through a RoleBinding the deployer
-# creates): everything ./kate deploy, remove, logs, password and garage use.
-# No roles or bindings, no quotas.
+# creates): everything ./kate deploy, remove, logs, password and garage use,
+# and Roles for the apps' ServiceAccounts (leader election, bootstrap jobs).
+# No quotas.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -53,6 +57,16 @@ rules:
   - apiGroups: [k8s.mariadb.com]
     resources: [mariadbs, databases, users, grants]
     verbs: ["*"]
+  # Leader election of apps (granted on to them through their Roles)
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: ["*"]
+  # Roles for the apps' ServiceAccounts: Kubernetes refuses a Role with more
+  # than the deployer holds here, kate-org-rolebindings who it may bind.
+  # Never "*": escalate and bind would switch that check off.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
 ---
 # Cluster-wide: namespaces (limited to its organisation's by the policy
 # below), binding itself into them, and reading what ./kate looks at (the
@@ -164,8 +178,10 @@ spec:
   policyName: kate-org-namespaces
   validationActions: [Deny]
 ---
-# A deployer binds only itself, only to kate-org-namespace, only in a
-# namespace of its organisation
+# A deployer binds only in a namespace of its organisation, and only
+#  - itself to kate-org-namespace, or
+#  - a Role of that namespace to ServiceAccounts of that namespace (an app's
+#    own rights), not in a services namespace (they hold the deployers' tokens)
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -186,19 +202,26 @@ spec:
       expression: "request.userInfo.username.split(':')[2]"
     - name: organisation
       expression: "variables.saNamespace == 'kate-services' ? 'default' : variables.saNamespace.substring(4)"
+    - name: selfBinding
+      expression: >-
+        object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'kate-org-namespace'
+        && has(object.subjects) && object.subjects.size() == 1
+        && object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].name == 'deployer'
+        && object.subjects[0].namespace == variables.saNamespace
+    - name: appBinding
+      expression: >-
+        object.roleRef.kind == 'Role' && has(object.subjects) && object.subjects.size() > 0
+        && object.subjects.all(s, s.kind == 'ServiceAccount' && has(s.namespace) && s.namespace == object.metadata.namespace)
   validations:
     - expression: >-
         has(namespaceObject.metadata.labels)
         && 'typo3-kate/organisation' in namespaceObject.metadata.labels
         && namespaceObject.metadata.labels['typo3-kate/organisation'] == variables.organisation
       message: "this namespace is not one of this deployer's organisation"
-    - expression: "object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'kate-org-namespace'"
-      message: "a deployer may only bind kate-org-namespace"
     - expression: >-
-        has(object.subjects) && object.subjects.size() == 1
-        && object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].name == 'deployer'
-        && object.subjects[0].namespace == variables.saNamespace
-      message: "a deployer may only bind itself"
+        variables.selfBinding || (variables.appBinding
+        && !(object.metadata.namespace.startsWith('org-') || object.metadata.namespace == 'kate-services'))
+      message: "a deployer may only bind itself to kate-org-namespace, or a Role to ServiceAccounts of the same namespace outside a services namespace"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
