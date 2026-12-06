@@ -286,21 +286,25 @@ imgproxy:
       memory: 512Mi
 
 # -----------------------------------------------------------------------------
-# Solr (optional): the cluster's shared Solr (chart k8s/charts/services, in
-# namespace `namespace`). TYPO3 containers get TYPO3_SOLR_HOST, _PORT,
-# _SCHEME and _PATH, and the NetworkPolicy lets them reach it.
+# Solr (optional): the Solr of the site's organisation (chart
+# k8s/charts/services, in namespace `namespace`: kate-services, or
+# org-<organisation>, which ./kate deploy sets). TYPO3 containers get
+# TYPO3_SOLR_HOST, _PORT, _SCHEME and _PATH, and the NetworkPolicy lets them
+# reach it.
 # -----------------------------------------------------------------------------
 solr:
   enabled: false
   namespace: kate-services
-  host: solr.kate-services.svc.cluster.local
+  # Empty = solr.<namespace>.svc.cluster.local
+  host: ""
   port: 8983
   podLabels:
     app.kubernetes.io/name: solr
 
 # -----------------------------------------------------------------------------
-# Keycloak (optional): the cluster's shared Keycloak (chart
-# k8s/charts/services). TYPO3 containers get KEYCLOAK_URL (public, for
+# Keycloak (optional): the Keycloak of the site's organisation (chart
+# k8s/charts/services, in namespace `namespace`, like Solr's). TYPO3
+# containers get KEYCLOAK_URL (public, for
 # browsers and the token issuer), KEYCLOAK_INTERNAL_URL (in the cluster, for
 # server-side calls) and, with realm, KEYCLOAK_REALM and KEYCLOAK_ISSUER.
 # -----------------------------------------------------------------------------
@@ -311,7 +315,8 @@ keycloak:
   # The realm TYPO3 logs in with (only for KEYCLOAK_REALM/KEYCLOAK_ISSUER)
   realm: ""
   namespace: kate-services
-  internalUrl: http://keycloak.kate-services.svc.cluster.local:8080
+  # Empty = http://keycloak.<namespace>.svc.cluster.local:<port>
+  internalUrl: ""
   port: 8080
   podLabels:
     app.kubernetes.io/name: keycloak

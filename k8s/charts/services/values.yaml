@@ -1,12 +1,16 @@
-# Solr and Keycloak for every site of the cluster, in one namespace
-# (kate-services). ./kate installs this chart as release "services" and
-# switches each one on when the first site needs it; Documentation/guide/services.md.
+# Solr and Keycloak of one organisation, in its services namespace
+# (kate-services for "default", org-<name> for every other). ./kate installs
+# this chart as release "services" there and switches each one on when the
+# first site of the organisation needs it; Documentation/guide/services.md.
 
-# The sites that may connect: namespaces with these labels (./kate deploy
-# labels every site's namespace), and in them the TYPO3 pods
+# The organisation these services belong to. Only its sites may connect:
+# namespaces with the label typo3-kate/organisation=<name> (./kate deploy
+# labels every site's namespace), and in them the TYPO3 pods.
+organisation: default
+
 sites:
-  namespaceLabels:
-    typo3-kate/site: "true"
+  # Other namespace labels than the organisation's, if you label them yourself
+  namespaceLabels: {}
   podLabels:
     app.kubernetes.io/name: typo3
 

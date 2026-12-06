@@ -27,7 +27,7 @@ Design:
 **Goal**: services chart admits only its organisation's namespaces; typo3 chart takes the Solr and Keycloak addresses of the organisation's namespace.
 **Success Criteria**: rendered with two organisations, each Solr/Keycloak policy selects only its own label; a site's env and egress point at `org-<org>`.
 **Tests**: helm lint/template, kubeconform, CI render of two organisations.
-**Status**: Not Started
+**Status**: Complete
 
 ## Stage 3: ./kate deploy
 **Goal**: services namespace, release, owners, sweep, Keycloak routing and certificate per organisation; the namespace label on deploy.

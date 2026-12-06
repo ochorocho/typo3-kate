@@ -75,6 +75,16 @@ jobs:
           helm lint k8s/charts/services
           helm lint k8s/charts/services "${services[@]}"
           helm template services k8s/charts/services -n kate-services "${services[@]}" > rendered-services.yaml
+          # a second organisation: its services admit only its own sites, and
+          # its sites look for them in its namespace
+          helm template services k8s/charts/services -n org-acme "${services[@]}" --set organisation=acme > rendered-services-acme.yaml
+          helm template typo3 k8s/charts/typo3 -n acme-shop "${site[@]}" \
+            --set solr.namespace=org-acme --set keycloak.namespace=org-acme > rendered-site-acme.yaml
+          [ "$(yq -N 'select(.kind == "NetworkPolicy") | .spec.ingress[].from[].namespaceSelector.matchLabels["typo3-kate/organisation"] | select(. != null)' rendered-services-acme.yaml | sort -u)" = acme ]
+          [ "$(yq -N 'select(.kind == "NetworkPolicy") | .spec.ingress[].from[].namespaceSelector.matchLabels["typo3-kate/organisation"] | select(. != null)' rendered-services.yaml | sort -u)" = default ]
+          grep -q 'value: "solr.org-acme.svc.cluster.local"' rendered-site-acme.yaml
+          grep -q 'value: "http://keycloak.org-acme.svc.cluster.local:8080"' rendered-site-acme.yaml
+          if grep -q 'kate-services' rendered-site-acme.yaml; then echo "a site of acme still names kate-services" >&2; exit 1; fi
           # a site under acme.wildcard: its Gateway uses the shared certificate
           ./kate manifests --hostname shop.example.com --certificate-ref gateway-system/wildcard-tls > rendered-wildcard-routing.yaml
       - name: Kubernetes schemas

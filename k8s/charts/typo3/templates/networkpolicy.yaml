@@ -77,7 +77,7 @@ spec:
           port: {{ .Values.imgproxy.port }}
     {{- end }}
     {{- if .Values.solr.enabled }}
-    # Search with the shared Solr
+    # Search with the organisation's Solr
     - to:
         - namespaceSelector:
             matchLabels:
@@ -90,7 +90,7 @@ spec:
           port: {{ .Values.solr.port }}
     {{- end }}
     {{- if .Values.keycloak.enabled }}
-    # Server-side calls to the shared Keycloak (tokens, user info, keys)
+    # Server-side calls to the organisation's Keycloak (tokens, user info, keys)
     - to:
         - namespaceSelector:
             matchLabels:

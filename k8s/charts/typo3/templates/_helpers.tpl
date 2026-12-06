@@ -70,6 +70,15 @@ domain don't send each other's cookies to their hubs */}}
 {{- .Values.mercure.cookieName | default (printf "__Secure-mercure_%s_%s" .Release.Namespace .Release.Name) -}}
 {{- end -}}
 
+{{/* Solr and Keycloak of the site's organisation, in its services namespace */}}
+{{- define "typo3.solrHost" -}}
+{{- .Values.solr.host | default (printf "solr.%s.svc.cluster.local" .Values.solr.namespace) -}}
+{{- end -}}
+
+{{- define "typo3.keycloakInternalUrl" -}}
+{{- trimSuffix "/" (.Values.keycloak.internalUrl | default (printf "http://keycloak.%s.svc.cluster.local:%v" .Values.keycloak.namespace .Values.keycloak.port)) -}}
+{{- end -}}
+
 {{/* Keycloak: public base URL without a trailing slash */}}
 {{- define "typo3.keycloakPublicUrl" -}}
 {{- trimSuffix "/" (required "keycloak.publicUrl is required, e.g. https://auth.example.com" .Values.keycloak.publicUrl) -}}
@@ -139,7 +148,7 @@ domain don't send each other's cookies to their hubs */}}
 {{- end }}
 {{- if .Values.solr.enabled }}
 - name: TYPO3_SOLR_HOST
-  value: {{ .Values.solr.host | quote }}
+  value: {{ include "typo3.solrHost" . | quote }}
 - name: TYPO3_SOLR_PORT
   value: {{ .Values.solr.port | quote }}
 - name: TYPO3_SOLR_SCHEME
@@ -151,7 +160,7 @@ domain don't send each other's cookies to their hubs */}}
 - name: KEYCLOAK_URL
   value: {{ include "typo3.keycloakPublicUrl" . | quote }}
 - name: KEYCLOAK_INTERNAL_URL
-  value: {{ trimSuffix "/" .Values.keycloak.internalUrl | quote }}
+  value: {{ include "typo3.keycloakInternalUrl" . | quote }}
 {{- with .Values.keycloak.realm }}
 - name: KEYCLOAK_REALM
   value: {{ . | quote }}
