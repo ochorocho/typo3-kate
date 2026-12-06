@@ -1,69 +1,58 @@
-# Shared Solr and Keycloak (namespace kate-services)
+# Organisations: apps and services that belong together
 
-One Solr and one Keycloak for every site, replacing the per-site services.
-Design: Helm chart k8s/charts/services, release `services` in namespace
-kate-services; Keycloak on its own domain (keycloak.domain in
-kate-global.yaml) with a realm per site; Solr core names unique across sites
-(a core belongs to the site that created it); solr.version cluster-wide.
+An organisation has apps (TYPO3 sites) and services (Solr, Keycloak). Its
+services are for its apps only; nothing crosses to another organisation.
 
-## Stage 1: Chart k8s/charts/services
-**Goal**: Solr StatefulSet, Keycloak Deployment + its MariaDB (operator CRs), Services, HTTPRoute, NetworkPolicies (site namespaces labelled typo3-kate/site=true, Traefik).
-**Success Criteria**: helm lint/template with each on/off; kubeconform passes.
-**Tests**: CI render job.
-**Status**: Complete
+Design:
+- A site names its organisation with `organisation:` in its kate.yaml.
+  Without it: `default`, whose services stay in `kate-services`.
+- Every namespace of an organisation carries the label
+  `typo3-kate/organisation=<org>`: each app's own namespace (as today) and
+  the organisation's services namespace `org-<org>`.
+- The services' NetworkPolicies admit that label only. Core and realm names
+  are unique per organisation.
+- Organisation settings (`solr.version`, `keycloak.domain`, …) live in
+  kate-global.yaml under `organisations.<org>`; without the file (CI) they
+  come from the organisation's release.
+- Deploy credentials per organisation: a ServiceAccount that can only touch
+  namespaces with its organisation's label.
 
-## Stage 2: TYPO3 chart connects instead of running them
-**Goal**: typo3 chart drops its Solr/Keycloak workloads; env vars and egress point at kate-services.
-**Success Criteria**: rendered site with solr+keycloak has no StatefulSet/Deployment for them, egress to kate-services.
-**Tests**: helm template diff, kubeconform.
-**Status**: Complete
+## Stage 1: Settings
+**Goal**: `organisation:` in kate.yaml (name validated, default `default`), `organisations.<org>` in kate-global.yaml, namespaces `org-*` reserved, a deployed site can't change its organisation.
+**Success Criteria**: load_project sets ORGANISATION and SERVICES_NAMESPACE; a site deployed for one organisation fails for another before anything changes.
+**Tests**: shellcheck -x kate; ./kate values / manifests unchanged for a site without `organisation:`.
+**Status**: Complete in code (settings lookup tested; the move check needs a live deploy). A site may still move while it has no cores or realms, so existing sites can get their organisation.
 
-## Stage 3: ./kate deploy wiring
-**Goal**: services_up (namespace, Secret, routing + certificate for keycloak.domain, helm release), Solr sync into the shared Solr with core ownership, realm creation per site through kcadm with realm ownership; settings: solr.version and keycloak.domain/environment/provider in kate-global.yaml (from the release without the file).
-**Success Criteria**: a core or realm of another site stops the deploy before anything changes; shellcheck clean.
-**Tests**: shellcheck -x kate; live deploy.
-**Status**: Complete in code; live deploy pending
+## Stage 2: Charts
+**Goal**: services chart admits only its organisation's namespaces; typo3 chart takes the Solr and Keycloak addresses of the organisation's namespace.
+**Success Criteria**: rendered with two organisations, each Solr/Keycloak policy selects only its own label; a site's env and egress point at `org-<org>`.
+**Tests**: helm lint/template, kubeconform, CI render of two organisations.
+**Status**: Not Started
+
+## Stage 3: ./kate deploy
+**Goal**: services namespace, release, owners, sweep, Keycloak routing and certificate per organisation; the namespace label on deploy.
+**Success Criteria**: two sites of different organisations with the same core name both deploy; a site of organisation A can't reach organisation B's Solr.
+**Tests**: shellcheck; live deploy of two organisations.
+**Status**: Not Started
 
 ## Stage 4: Commands
-**Goal**: ./kate services [status|up|off|logs], ./kate solr and ./kate password --keycloak without a site, status column, remove drops the site's cores and realms, completion.
-**Success Criteria**: help, completion and menu list them; shellcheck clean.
-**Tests**: shellcheck -x kate; ./kate help.
-**Status**: Complete in code; live check pending
+**Goal**: `./kate services`, `./kate solr`, `./kate password --keycloak` take `--org` (asked when there are several); `./kate status` shows the organisation; removing an organisation's last app offers to remove its services; completion.
+**Success Criteria**: help, completion and menu fit; every command works for `default` without `--org`.
+**Tests**: shellcheck; both completions load.
+**Status**: Not Started
 
-## Stage 5: Docs and examples
-**Goal**: guide/services.md, settings, files, example kate.yaml and kate-global.example.yaml.
-**Success Criteria**: docs build; no per-site wording left.
-**Tests**: npm run docs:build; grep.
-**Status**: Complete
+## Stage 5: Deploy credentials per organisation
+**Goal**: `./kate org kubeconfig <org>`: a ServiceAccount in `org-<org>` whose kubeconfig can deploy and remove that organisation's apps and nothing else. One ValidatingAdmissionPolicy for all organisations: a request from `system:serviceaccounts:org-<org>` is only allowed in (or creating) a namespace labelled with that organisation.
+**Success Criteria**: with organisation A's kubeconfig, `./kate deploy` of an A site works; reading a Secret in B's namespace, or labelling a namespace as B's, is denied.
+**Tests**: live, with two organisations; `kubectl auth can-i` for both directions.
+**Status**: Not Started
 
-# Several TYPO3 sites from one repository (projects/<name>/)
+## Stage 6: Docs and CI
+**Goal**: services guide rewritten around organisations, settings reference, GitLab CI guide with the per-organisation kubeconfig; CI renders two organisations.
+**Success Criteria**: docs build; ci green.
+**Tests**: vitepress build; ci.yml.
+**Status**: Not Started
 
-## Stage 1: Repository layout and image
-**Goal**: projects/kate holds composer.json/lock, config/sites and kate.yaml; the image builds per project.
-**Success Criteria**: `docker buildx build --build-arg PROJECT=kate` passes /_health/live and the settings.php check; vendor/bmack/k8s-health is a real directory.
-**Tests**: CI image job with PROJECT=kate; composer validate per project.
-**Status**: Complete
-
-## Stage 2: ./kate deploy <project>
-**Goal**: ./kate deploy reads projects/<p>/kate.yaml (namespace, domain, acme, nodeIPs); image per project; hostnames/parentRefs from ./kate values; tunnel port range; guards.
-**Success Criteria**: helm template for kate equals today's routes plus the new parentRef.
-**Tests**: helm template per project, shellcheck.
-**Status**: Complete
-
-## Stage 3: Per-project Gateway, Certificate and media route
-**Goal**: ./kate manifests renders Gateway site, Certificate site, HTTPRoute media per namespace; ./kate deploy applies and waits.
-**Success Criteria**: gateway/site Programmed, certificate/site Ready; kate unchanged.
-**Tests**: kubeconform on rendered manifests; live checks on the Odroid.
-**Status**: Complete in code; live check on the Odroid pending
-
-## Stage 4: Infra stops owning the domain
-**Goal**: no https-domain listener or Certificate site in infra; ACME issuers only need the token.
-**Success Criteria**: tofu validate; public-gateway lists http/https only; kate still served.
-**Tests**: tofu fmt/validate, live checks.
-**Status**: Complete in code; tofu apply on the Odroid pending (after ./kate deploy kate)
-
-## Stage 5: Second project, removal, docs
-**Goal**: projects/_example, removal procedure, capacity note, docs updated.
-**Success Criteria**: a second project deploys on its own domain without touching kate.
-**Tests**: end-to-end on the Odroid (see plan).
-**Status**: Complete in code; second site on the Odroid pending
+Later, each on its own: a realm shared by an organisation's apps (single
+sign-on), ResourceQuota per organisation, a registry that separates
+organisations' images.

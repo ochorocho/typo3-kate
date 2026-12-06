@@ -49,15 +49,26 @@ acme:
   #   environment: staging        # then production
   #   provider: cloudflare        # default: defaultProvider
 
-# The Solr and Keycloak every site shares (namespace kate-services), started
-# by the first site with solr.enabled / keycloak.enabled in its kate.yaml.
+# Solr and Keycloak are per organisation: every site of an organisation
+# shares them, no other site reaches them. Each is started by the first site
+# with solr.enabled / keycloak.enabled in its kate.yaml.
 # Documentation/guide/services.md.
+# For the sites without organisation: in their kate.yaml (organisation
+# "default", namespace kate-services):
 # solr:
 #   version: "9.10"             # the solr image: every site's EXT:solr must fit (13.x: 9.x, 14.x: 10.x)
 # keycloak:
 #   domain: auth.example.com    # its own domain (DNS record like a site's), required for Keycloak
 #   environment: staging        # Let's Encrypt for it, then production
 #   provider: hetzner           # default: defaultProvider; under acme.wildcard.domain the wildcard certificate
+# For every other organisation (namespace org-<name>), the same settings:
+# organisations:
+#   acme:
+#     solr:
+#       version: "10.0"
+#     keycloak:
+#       domain: auth.acme.example
+#       environment: staging
 
 # Helm values for every project (k8s/charts/typo3/values.yaml), merged over
 # k8s/values/cluster.yaml. A project's own helm: (projects/<name>/kate.yaml)
