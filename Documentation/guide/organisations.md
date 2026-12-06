@@ -36,7 +36,7 @@ default       old-site         site old-site                               no or
 
 A site whose namespace has no organisation label can't reach its organisation's services yet: deploy it once.
 
-In [Headlamp](./dashboard#headlamp) each organisation is a **project** (Projects in the sidebar): its namespaces carry `headlamp.dev/project-id=<organisation>` too, so the project shows the organisation's sites and services together, with its own map. Namespaces deployed before that label existed get it with their next deploy, or at once from `./kate org`, which offers to add it.
+In [Headlamp](./dashboard#organisations-as-projects) each organisation is a **project** (**Projects** in the sidebar, or `/project/<organisation>`): its namespaces carry `headlamp.dev/project-id=<organisation>` too, so the project shows the organisation's sites and services together, with its own map. Namespaces deployed before that label existed get it with their next deploy, or at once from `./kate org`, which offers to add it.
 
 The settings of an organisation's services are in `kate-global.yaml`:
 

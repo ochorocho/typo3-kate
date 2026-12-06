@@ -2644,7 +2644,7 @@ org_list() {
   done
   printf '%s\n' "${rows[@]}" | gum table --print --separator "${tab}" --columns "Organisation,Namespace,Holds,Labels"
   note "Each organisation's sites reach its services only: the label typo3-kate/organisation on both namespaces."
-  note "In Headlamp each organisation is a project (Projects in the sidebar), from the label headlamp.dev/project-id."
+  note "In Headlamp each organisation is a project (Projects in the sidebar, or /project/<organisation>), from the label headlamp.dev/project-id."
   [ ${#fix[@]} -gt 0 ] || return 0
   local entry
   if interactive && gum confirm "Put ${#fix[@]} namespace(s) into their organisation's Headlamp project (label headlamp.dev/project-id)?"; then

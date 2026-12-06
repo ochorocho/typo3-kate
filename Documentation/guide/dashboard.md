@@ -26,7 +26,13 @@ The token belongs to the ServiceAccount `dashboard-admin` in the `headlamp` name
 
 ### Organisations as projects
 
-Under **Projects** Headlamp shows one project per organisation: the namespaces of its sites and of its services (`org-<name>`, or `kate-services` for `default`), with a map of just those. The project comes from the label `headlamp.dev/project-id`, which `./kate deploy` and `./kate services up` set. `./kate org` lists the same in the terminal, see [Organisations](./organisations#see-which-namespaces-belong-together).
+Headlamp shows one project per organisation: the namespaces of its sites and of its services (`org-<name>`, or `kate-services` for `default`), with a map of just those. The project comes from the label `headlamp.dev/project-id`, which `./kate deploy` and `./kate services up` set. `./kate org` lists the same in the terminal, see [Organisations](./organisations#see-which-namespaces-belong-together).
+
+Open **Projects** in the sidebar, then an organisation, then its **Map** tab. Each project is also at `/project/<organisation>`, e.g. `http://192.168.105.200:30080/project/acme`.
+
+Headlamp itself lists projects only on its Home page, which it hides when it serves a single cluster, as here. The **Projects** entry in the sidebar comes from a small plugin that kate-infrastructure installs with Headlamp (`headlamp-plugins/kate-projects`). Without it (an older kate-infrastructure), use the `/project/<organisation>` URL.
+
+Headlamp's own **Map** in the sidebar can't group by organisation: it groups only by namespace, instance or node. Use the project's map instead.
 
 ## kubectl
 
