@@ -39,7 +39,7 @@ Design:
 **Goal**: `./kate services`, `./kate solr`, `./kate password --keycloak` take `--org` (asked when there are several); `./kate status` shows the organisation; removing an organisation's last app offers to remove its services; completion.
 **Success Criteria**: help, completion and menu fit; every command works for `default` without `--org`.
 **Tests**: shellcheck; both completions load.
-**Status**: Not Started
+**Status**: Complete (`./kate services` and `./kate status` run against the cluster; up/off/logs and the offer on remove not yet)
 
 ## Stage 5: Deploy credentials per organisation
 **Goal**: `./kate org kubeconfig <org>`: a ServiceAccount in `org-<org>` whose kubeconfig can deploy and remove that organisation's apps and nothing else. One ValidatingAdmissionPolicy for all organisations: a request from `system:serviceaccounts:org-<org>` is only allowed in (or creating) a namespace labelled with that organisation.

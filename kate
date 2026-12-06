@@ -13,11 +13,11 @@
 #              [--namespace <ns>] [--php 8.5|8.4] [--node-ips] [--garage-ui] [--from <site>]
 #   ./kate status
 #   ./kate remove [<site>] [--yes] [--delete-volumes]
-#   ./kate password [<site>] [--copy]          backend login (--keycloak: Keycloak's admin)
+#   ./kate password [<site>] [--copy]          backend login (--keycloak [--org <org>]: Keycloak's admin)
 #   ./kate garage [<site>] [--address <ip>] [--port <n>] [--copy]  Garage's web admin
-#   ./kate services [up [--solr] [--keycloak] | off solr|keycloak | logs <service>]
-#              the Solr and Keycloak every site shares (namespace kate-services)
-#   ./kate solr [--address <ip>] [--port <n>]  the shared Solr's admin UI
+#   ./kate services [--org <org>] [up [--solr] [--keycloak] | off solr|keycloak | logs <service>]
+#              the Solr and Keycloak of an organisation, shared by its sites
+#   ./kate solr [--org <org>] [--address <ip>] [--port <n>]  that Solr's admin UI
 #   ./kate logs [<site>] [<component>] [-f] [--since 1h] [--tail 100]
 #   ./kate certificates                        the saved certificate copies
 #   ./kate reprocess [<site>]                  make every processed image again
@@ -122,6 +122,27 @@ organisation_set() {
     || fail "organisation '$1': lowercase letters, digits and dashes, at most 30 (it names the namespace org-<name>)"
   ORGANISATION="$1"
   if [ "$1" = default ]; then SERVICES_NAMESPACE=kate-services; else SERVICES_NAMESPACE="org-$1"; fi
+}
+# organisations_known: the organisations of the deployed sites and services
+# and of ./kate-global.yaml, one per line (connected)
+organisations_known() {
+  {
+    kubectl get namespaces -o json | jq -r '.items[].metadata.annotations["typo3-kate/organisation"] // empty'
+    [ ! -f "${KATE_FILE}" ] || yq -r '(.organisations // {}) | keys | .[]' "${KATE_FILE}"
+  } | sort -u
+}
+# organisation_pick [<name>]: the organisation a command without a site is
+# about: the given one, the only one there is, or the one you choose
+organisation_pick() {
+  local known
+  if [ -n "${1:-}" ]; then organisation_set "$1"; return; fi
+  known="$(organisations_known)"
+  # shellcheck disable=SC2086 # one organisation per line
+  case "$(grep -c . <<<"${known}" || true)" in
+    0) organisation_set default ;;
+    1) organisation_set "${known}" ;;
+    *) organisation_set "$(ask_choose "--org <organisation>" "Which organisation?" ${known})" ;;
+  esac
 }
 # organisation_where <setting>: where to set it, for messages
 organisation_where() {
@@ -1992,7 +2013,7 @@ cmd_status() {
   for p in $(list_projects); do
     load_project "${p}"
     if ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
-      rows+=("${PROJECT},${NAMESPACE},${DOMAIN:-node IPs},not deployed,-,-,-,-")
+      rows+=("${PROJECT},${ORGANISATION},${NAMESPACE},${DOMAIN:-node IPs},not deployed,-,-,-,-")
       continue
     fi
     state="$(helm -n "${NAMESPACE}" status "${RELEASE}" -o json 2>/dev/null | jq -r '.info.status // "no release"' || echo "no release")"
@@ -2013,11 +2034,11 @@ cmd_status() {
     fi
     services="$(helm -n "${NAMESPACE}" get values "${RELEASE}" -o json 2>/dev/null \
       | jq -r '[if .solr.enabled then "solr" else empty end, if .keycloak.enabled then "keycloak" else empty end] | join(" + ") | if . == "" then "-" else . end' || echo "-")"
-    rows+=("${PROJECT},${NAMESPACE},${DOMAIN:-node IPs},${state},${cert:-?},${pods},${garage},${services}")
+    rows+=("${PROJECT},${ORGANISATION},${NAMESPACE},${DOMAIN:-node IPs},${state},${cert:-?},${pods},${garage},${services}")
   done
-  printf '%s\n' "${rows[@]}" | gum table --print --separator "," --columns "Site,Namespace,Domain,Release,Certificate,Pods,Garage UI,Services"
+  printf '%s\n' "${rows[@]}" | gum table --print --separator "," --columns "Site,Organisation,Namespace,Domain,Release,Certificate,Pods,Garage UI,Services"
   note "Garage UI: ./kate garage <site> opens it on the site's port, with the token (garage.ui: true in its kate.yaml)"
-  note "Services: the shared Solr and Keycloak a site uses (./kate services shows them)"
+  note "Services: the Solr and Keycloak of its organisation a site uses (./kate services shows them)"
 }
 
 # --- in-cluster DNS for imgproxy -------------------------------------------------------
@@ -2084,26 +2105,31 @@ clipboard_cmd() {
 
 # --- password: the backend login of a site ----------------------------------------------
 cmd_password() {
-  local project="" copy=false keycloak=false arg
-  for arg in "$@"; do
-    case "${arg}" in
+  local project="" copy=false keycloak=false org=""
+  local usage="Usage: ./kate password [<site>] [--copy], or ./kate password --keycloak [--org <organisation>] [--copy]"
+  while [ $# -gt 0 ]; do
+    case "$1" in
       --copy) copy=true ;;
       --keycloak) keycloak=true ;;
-      -*) fail "Usage: ./kate password [<site>] [--copy], or ./kate password --keycloak [--copy]" ;;
-      *) [ -z "${project}" ] || fail "one site at a time"; project="${arg}" ;;
+      --org) [ $# -ge 2 ] || fail "${usage}"; org="$2"; shift ;;
+      -*) fail "${usage}" ;;
+      *) [ -z "${project}" ] || fail "one site at a time"; project="$1" ;;
     esac
+    shift
   done
+  [ -z "${org}" ] || [ "${keycloak}" = true ] || fail "${usage}"
   need kubectl helm jq yq
   local clip=""
   [ "${copy}" = false ] || clip="$(clipboard_cmd)"
-  [ "${keycloak}" = false ] || [ -z "${project}" ] || fail "--keycloak takes no site: one Keycloak for every site"
+  [ "${keycloak}" = false ] || [ -z "${project}" ] || fail "--keycloak takes no site: one Keycloak for every site of an organisation (--org)"
   connect
 
   local user password url label=Backend
   if [ "${keycloak}" = true ]; then
-    # The admin the shared Keycloak created on its first start
+    # The admin the organisation's Keycloak created on its first start
+    organisation_pick "${org}"
     ks get deployment keycloak >/dev/null 2>&1 \
-      || fail "Keycloak is not running: keycloak.enabled: true in a site's kate.yaml and ./kate deploy, or ./kate services up --keycloak"
+      || fail "the Keycloak of organisation ${ORGANISATION} is not running: keycloak.enabled: true in a site's kate.yaml and ./kate deploy, or ./kate services --org ${ORGANISATION} up --keycloak"
     label=Keycloak
     NAMESPACE="${SERVICES_NAMESPACE}"
     user="$(secret_value keycloak admin-username)"
@@ -2212,12 +2238,13 @@ cmd_garage() {
 # --- solr: the shared Solr's admin UI ------------------------------------------------
 # Solr has no login: the UI is only reachable through this port-forward
 cmd_solr() {
-  local address=127.0.0.1 port=38983
+  local address=127.0.0.1 port=38983 org=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --address) [ $# -ge 2 ] || fail "--address needs an IP address"; address="$2"; shift ;;
       --port) [ $# -ge 2 ] || fail "--port needs a number"; port="$2"; shift ;;
-      *) fail "Usage: ./kate solr [--address <ip>] [--port <n>] (one Solr for every site)" ;;
+      --org) [ $# -ge 2 ] || fail "--org needs an organisation"; org="$2"; shift ;;
+      *) fail "Usage: ./kate solr [--org <organisation>] [--address <ip>] [--port <n>] (one Solr for every site of an organisation)" ;;
     esac
     shift
   done
@@ -2225,9 +2252,10 @@ cmd_solr() {
     || fail "--port must be a number from 1024 to 65535, not '${port}'"
   need kubectl jq yq
   connect
+  organisation_pick "${org}"
   ks get statefulset solr >/dev/null 2>&1 \
-    || fail "Solr is not running: solr.enabled: true in a site's kate.yaml and ./kate deploy, or ./kate services up --solr"
-  gum style --border rounded --padding "0 1" >&2 "Solr admin: http://${address}:${port}/solr/" "Ctrl-C ends it."
+    || fail "the Solr of organisation ${ORGANISATION} is not running: solr.enabled: true in a site's kate.yaml and ./kate deploy, or ./kate services --org ${ORGANISATION} up --solr"
+  gum style --border rounded --padding "0 1" >&2 "Solr admin (organisation ${ORGANISATION}): http://${address}:${port}/solr/" "Ctrl-C ends it."
   ks port-forward --address "${address}" svc/solr "${port}:8983" >/dev/null
 }
 
@@ -2245,28 +2273,55 @@ services_users() {
   return 0
 }
 
+# services_status: the services of ORGANISATION and what its sites have in them
+services_status() {
+  services_settings
+  local solr_pods keycloak_pods
+  solr_pods="$(ks get pods -l app.kubernetes.io/name=solr -o json 2>/dev/null | jq -r '[.items[] | select(all(.status.containerStatuses[]?; .ready))] | length' || echo 0)"
+  keycloak_pods="$(ks get pods -l app.kubernetes.io/name=keycloak -o json 2>/dev/null | jq -r '[.items[] | select(all(.status.containerStatuses[]?; .ready))] | length' || echo 0)"
+  step "Organisation ${ORGANISATION} (namespace ${SERVICES_NAMESPACE})"
+  {
+    echo "Solr,$([ "${SOLR_ON}" = true ] && echo "on (${solr_pods} ready)" || echo off),${SOLR_VERSION:-chart default},./kate solr --org ${ORGANISATION},$(services_users solr | paste -sd ' ' -)"
+    echo "Keycloak,$([ "${KEYCLOAK_ON}" = true ] && echo "on (${keycloak_pods} ready)" || echo off),${KEYCLOAK_DOMAIN:+https://${KEYCLOAK_DOMAIN}/},./kate password --keycloak --org ${ORGANISATION},$(services_users keycloak | paste -sd ' ' -)"
+  } | gum table --print --separator "," --columns "Service,State,Version / URL,Admin,Sites"
+  local owners
+  owners="$(ks get configmap owners -o json 2>/dev/null | jq -r '.data // {} | to_entries | sort_by(.key)[]
+    | "\(.key | sub("^solr\\.core\\."; "Solr core,") | sub("^keycloak\\.realm\\."; "Keycloak realm,")
+        | sub("^solr\\.shared$"; "Solr,solr.xml and typo3lib")),\(.value | sub("^removed:"; "removed, was "))"' || true)"
+  [ -z "${owners}" ] || gum table --print --separator "," --columns "Kind,Name,Site namespace" <<<"${owners}"
+}
+
 cmd_services() {
-  local usage="Usage: ./kate services [up [--solr] [--keycloak] | off solr|keycloak | logs solr|keycloak|mariadb [-f] [--since <duration>] [--tail <lines>]]"
+  local usage="Usage: ./kate services [--org <organisation>] [up [--solr] [--keycloak] | off solr|keycloak | logs solr|keycloak|mariadb [-f] [--since <duration>] [--tail <lines>]]"
+  # --org anywhere; without it: status shows every organisation, the others ask
+  local org="" rest=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --org) [ $# -ge 2 ] || fail "${usage}"; org="$2"; shift 2 ;;
+      --org=*) org="${1#--org=}"; shift ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  set -- ${rest[@]+"${rest[@]}"}
   local action="${1:-status}"
   [ $# -eq 0 ] || shift
+  [[ "${action}" == status || "${action}" == up || "${action}" == off || "${action}" == logs ]] || fail "${usage}"
   need kubectl helm jq yq
+  connect
   case "${action}" in
     status)
       [ $# -eq 0 ] || fail "${usage}"
-      connect
-      services_settings
-      local solr_pods keycloak_pods
-      solr_pods="$(ks get pods -l app.kubernetes.io/name=solr -o json 2>/dev/null | jq -r '[.items[] | select(all(.status.containerStatuses[]?; .ready))] | length' || echo 0)"
-      keycloak_pods="$(ks get pods -l app.kubernetes.io/name=keycloak -o json 2>/dev/null | jq -r '[.items[] | select(all(.status.containerStatuses[]?; .ready))] | length' || echo 0)"
-      {
-        echo "Solr,$([ "${SOLR_ON}" = true ] && echo "on (${solr_pods} ready)" || echo off),${SOLR_VERSION:-chart default},./kate solr,$(services_users solr | paste -sd ' ' -)"
-        echo "Keycloak,$([ "${KEYCLOAK_ON}" = true ] && echo "on (${keycloak_pods} ready)" || echo off),${KEYCLOAK_DOMAIN:+https://${KEYCLOAK_DOMAIN}/},./kate password --keycloak,$(services_users keycloak | paste -sd ' ' -)"
-      } | gum table --print --separator "," --columns "Service,State,Version / URL,Admin,Sites"
-      local owners
-      owners="$(ks get configmap owners -o json 2>/dev/null | jq -r '.data // {} | to_entries | sort_by(.key)[]
-        | "\(.key | sub("^solr\\.core\\."; "Solr core,") | sub("^keycloak\\.realm\\."; "Keycloak realm,")
-            | sub("^solr\\.shared$"; "Solr,solr.xml and typo3lib")),\(.value | sub("^removed:"; "removed, was "))"' || true)"
-      [ -z "${owners}" ] || gum table --print --separator "," --columns "Kind,Name,Site namespace" <<<"${owners}"
+      if [ -n "${org}" ]; then
+        organisation_set "${org}"
+        services_status
+      else
+        local known o
+        known="$(organisations_known)"
+        for o in ${known:-default}; do
+          organisation_set "${o}"
+          services_status
+        done
+      fi
       ;;
     up)
       local solr=false keycloak=false arg
@@ -2278,19 +2333,19 @@ cmd_services() {
         esac
       done
       need openssl
-      connect
+      organisation_pick "${org}"
       wildcard_from_cluster
       services_up "${solr}" "${keycloak}"
       ;;
     off)
       [ $# -eq 1 ] && [[ "$1" == solr || "$1" == keycloak ]] || fail "${usage}"
-      connect
+      organisation_pick "${org}"
       local users
       users="$(services_users "$1" | paste -sd ' ' -)"
       [ -z "${users}" ] || fail "$1 is in use by: ${users}. Set $1.enabled: false in their kate.yaml and deploy them first"
       services_settings
       if [ "$1" = solr ]; then SOLR_ON=false; else KEYCLOAK_ON=false; fi
-      step "Switching $1 off (its data stays: Solr's volume, Keycloak's MariaDB)"
+      step "Organisation ${ORGANISATION}: switching $1 off (its data stays: Solr's volume, Keycloak's MariaDB)"
       services_release
       ;;
     logs)
@@ -2310,7 +2365,7 @@ cmd_services() {
       fi
       local selector="app.kubernetes.io/name=${component}"
       [ "${component}" != mariadb ] || selector="app.kubernetes.io/instance=keycloak-mariadb"
-      connect
+      organisation_pick "${org}"
       [ -n "$(ks get pods -l "${selector}" -o name 2>/dev/null)" ] || fail "no ${component} pods in ${SERVICES_NAMESPACE}"
       local args=(--prefix --all-containers --ignore-errors --tail="${tail}")
       [ -z "${since}" ] || args+=(--since="${since}")
@@ -2613,6 +2668,18 @@ cmd_remove() {
     done <<<"${pvs}"
   fi
   step "Removed ${project}"
+  # The organisation's last site: its services have nobody left
+  if kubectl get namespace "${SERVICES_NAMESPACE}" >/dev/null 2>&1 && [ -z "$(kubectl get namespaces -o json | jq -r --arg o "${ORGANISATION}" '.items[]
+      | select(.metadata.annotations["typo3-kate/project"] != null)
+      | select((.metadata.annotations["typo3-kate/organisation"] // "default") == $o) | .metadata.name')" ]; then
+    if [ "${yes}" = false ] && interactive && gum confirm --default=false \
+        "Organisation ${ORGANISATION} has no site left. Also delete its services (namespace ${SERVICES_NAMESPACE}: Solr's indexes, Keycloak and its database)?"; then
+      wait_for "deleting namespace ${SERVICES_NAMESPACE}" kubectl delete namespace "${SERVICES_NAMESPACE}" --wait --timeout=10m
+      kubectl -n gateway-system delete referencegrant "site-${SERVICES_NAMESPACE}" --ignore-not-found >/dev/null
+    else
+      note "Organisation ${ORGANISATION} has no site left; its services stay: kubectl delete namespace ${SERVICES_NAMESPACE} drops them and their data"
+    fi
+  fi
   if [ "${delete_volumes}" = true ] || [ -z "${retained}" ]; then
     note "Left to you: its DNS record."
   else
@@ -2646,21 +2713,21 @@ _kate() {
       new:--from) words="${sites}" ;;
       deploy:--site-config) mapfile -t COMPREPLY < <(compgen -f -- "${cur}"); return ;;
       manifests:--issuer) words="letsencrypt letsencrypt-staging" ;;
-      new:--domain | new:--namespace | values:--hostname | values:--trusted-host | manifests:--hostname | logs:--since | logs:--tail | services:--since | services:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port | solr:--address | solr:--port) COMPREPLY=(); return ;;
+      new:--domain | new:--namespace | values:--hostname | values:--trusted-host | manifests:--hostname | logs:--since | logs:--tail | services:--since | services:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port | solr:--address | solr:--port | solr:--org | services:--org | password:--org) COMPREPLY=(); return ;;
       *)
         case "${cmd}" in
           deploy) words="${deployable} --all --no-build --site-dir --site-config" ;;
           new) words="--domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from" ;;
           remove) words="${sites} --yes --delete-volumes" ;;
-          password) words="${sites} --copy --keycloak" ;;
+          password) words="${sites} --copy --keycloak --org" ;;
           garage) words="${sites} --address --port --copy" ;;
-          solr) words="--address --port" ;;
+          solr) words="--org --address --port" ;;
           services)
             case "${COMP_WORDS[2]:-}" in
-              up) words="--solr --keycloak" ;;
-              off) words="solr keycloak" ;;
-              logs) words="solr keycloak mariadb -f --since --tail" ;;
-              *) words="up off logs" ;;
+              up) words="--solr --keycloak --org" ;;
+              off) words="solr keycloak --org" ;;
+              logs) words="solr keycloak mariadb -f --since --tail --org" ;;
+              *) words="up off logs --org" ;;
             esac ;;
           reprocess) words="${sites}" ;;
           composer)
@@ -2722,20 +2789,20 @@ _kate() {
     new:--from) compadd -a sites; return ;;
     deploy:--site-config) _files; return ;;
     manifests:--issuer) compadd letsencrypt letsencrypt-staging; return ;;
-    new:--domain|new:--namespace|values:--hostname|values:--trusted-host|manifests:--hostname|logs:--since|logs:--tail|services:--since|services:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port|solr:--address|solr:--port) _message 'value'; return ;;
+    new:--domain|new:--namespace|values:--hostname|values:--trusted-host|manifests:--hostname|logs:--since|logs:--tail|services:--since|services:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port|solr:--address|solr:--port|solr:--org|services:--org|password:--org) _message 'value'; return ;;
   esac
   case "${cmd}" in
     deploy) compadd -- ${sites:#kate}; compadd -- --all --no-build --site-dir --site-config ;;
     new) compadd -- --domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from ;;
     remove) compadd -a sites; compadd -- --yes --delete-volumes ;;
-    password) compadd -a sites; compadd -- --copy --keycloak ;;
+    password) compadd -a sites; compadd -- --copy --keycloak --org ;;
     garage) compadd -a sites; compadd -- --address --port --copy ;;
-    solr) compadd -- --address --port ;;
+    solr) compadd -- --org --address --port ;;
     services)
       case "${words[3]}" in
-        up) compadd -- --solr --keycloak ;;
-        off) compadd solr keycloak ;;
-        logs) compadd solr keycloak mariadb; compadd -- -f --since --tail ;;
+        up) compadd -- --solr --keycloak --org ;;
+        off) compadd solr keycloak; compadd -- --org ;;
+        logs) compadd solr keycloak mariadb; compadd -- -f --since --tail --org ;;
         *) (( CURRENT == 3 )) && compadd up off logs ;;
       esac ;;
     reprocess) compadd -a sites ;;
