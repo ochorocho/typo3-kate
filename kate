@@ -9,7 +9,7 @@
 #              directory (or <path>) instead of projects/ (CI). Without a site,
 #              --all or --site-dir: the current directory if it has a kate.yaml
 #              --site-config=<file>: the site's settings from <file>, not its kate.yaml
-#   ./kate new [<site>] [--domain <domain>] [--acme staging|production]
+#   ./kate new [<site>] [--org <org>] [--domain <domain>] [--acme staging|production]
 #              [--namespace <ns>] [--php 8.5|8.4] [--node-ips] [--garage-ui] [--from <site>]
 #   ./kate status
 #   ./kate remove [<site>] [--yes] [--delete-volumes]
@@ -18,7 +18,7 @@
 #   ./kate services [--org <org>] [up [--solr] [--keycloak] | off solr|keycloak | logs <service>]
 #              the Solr and Keycloak of an organisation, shared by its sites
 #   ./kate solr [--org <org>] [--address <ip>] [--port <n>]  that Solr's admin UI
-#   ./kate org kubeconfig <org> [--rotate]     deploy credentials for one organisation only
+#   ./kate org kubeconfig [<org>] [--rotate] [--output <file>]  deploy credentials of one organisation
 #   ./kate logs [<site>] [<component>] [-f] [--since 1h] [--tail 100]
 #   ./kate certificates                        the saved certificate copies
 #   ./kate reprocess [<site>]                  make every processed image again
@@ -128,23 +128,58 @@ organisation_set() {
 # and of ./kate-global.yaml, one per line (connected)
 organisations_known() {
   {
-    kubectl get namespaces -o json | jq -r '.items[].metadata.annotations["typo3-kate/organisation"] // empty'
-    [ ! -f "${KATE_FILE}" ] || yq -r '(.organisations // {}) | keys | .[]' "${KATE_FILE}"
+    organisations_local
+    # a site's namespace from before organisations has no annotation: "default"
+    kubectl get namespaces -o json | jq -r '.items[] | .metadata as $m
+      | if ($m.annotations // {})["typo3-kate/organisation"] then $m.annotations["typo3-kate/organisation"]
+        elif ($m.annotations // {})["typo3-kate/project"] or $m.name == "kate-services" then "default"
+        elif ($m.name | startswith("org-")) then $m.name[4:]
+        else empty end'
   } | sort -u
 }
-# organisation_pick [<name>]: the organisation a command without a site is
-# about: the given one, the only one there is, or the one you choose
+# organisations_local: the organisations this checkout knows without the
+# cluster: ./kate-global.yaml and the sites in projects/
+organisations_local() {
+  local file
+  [ ! -f "${KATE_FILE}" ] || yq -r '(.organisations // {}) | keys | .[]' "${KATE_FILE}"
+  for file in "${ROOT}"/projects/*/kate.yaml; do
+    [ -f "${file}" ] && [ -f "$(dirname "${file}")/composer.json" ] || continue
+    yq -r '.organisation // "default"' "${file}" 2>/dev/null || true
+  done
+}
+# organisation_pick [<name>] [new]: the organisation a command without a site
+# is about: the given one, the only one there is, or the one you choose. An
+# organisation the cluster and this checkout don't know is a typo, unless the
+# command may start one ("new"): then a terminal asks to confirm it.
+ORGANISATION_NEW="a new organisation…"
 organisation_pick() {
-  local known
-  if [ -n "${1:-}" ]; then organisation_set "$1"; return; fi
-  if [ -n "${DEPLOYER_ORG}" ]; then organisation_set "${DEPLOYER_ORG}"; return; fi
+  local name="${1:-}" may_create="${2:-}" known
+  if [ -z "${name}" ] && [ -n "${DEPLOYER_ORG}" ]; then organisation_set "${DEPLOYER_ORG}"; return; fi
   known="$(organisations_known)"
-  # shellcheck disable=SC2086 # one organisation per line
-  case "$(grep -c . <<<"${known}" || true)" in
-    0) organisation_set default ;;
-    1) organisation_set "${known}" ;;
-    *) organisation_set "$(ask_choose "--org <organisation>" "Which organisation?" ${known})" ;;
-  esac
+  if [ -z "${name}" ]; then
+    local options=()
+    mapfile -t options < <(grep . <<<"${known}" || true)
+    [ ${#options[@]} -gt 0 ] || options=(default)
+    [ -z "${may_create}" ] || ! interactive || options+=("${ORGANISATION_NEW}")
+    if [ ${#options[@]} -eq 1 ]; then
+      name="${options[0]}"
+    else
+      name="$(ask_choose "--org <organisation>" "Which organisation?" "${options[@]}")"
+    fi
+    if [ "${name}" = "${ORGANISATION_NEW}" ]; then
+      name="$(gum input --header "Name of the new organisation (lowercase letters, digits, dashes)" --placeholder acme)"
+      organisation_set "${name}"
+      grep -qxF -- "${name}" <<<"${known}" || return 0
+    fi
+  fi
+  organisation_set "${name}"
+  [ -n "${DEPLOYER_ORG}" ] || [ "${name}" = default ] || grep -qxF -- "${name}" <<<"${known}" && return 0
+  [ -n "${may_create}" ] \
+    || fail "no organisation ${name}: known are $(paste -sd ' ' - <<<"${known:-default}")"
+  interactive \
+    || fail "no organisation ${name} yet (known: $(paste -sd ' ' - <<<"${known:-default}")). Add organisations.${name} to ./kate-global.yaml, or set organisation: ${name} in a site's kate.yaml"
+  gum confirm --default=false "Organisation ${name} doesn't exist yet. Start it (namespace ${SERVICES_NAMESPACE})?" \
+    || fail "cancelled: check the name (known: $(paste -sd ' ' - <<<"${known:-default}"))"
 }
 # organisation_where <setting>: where to set it, for messages
 organisation_where() {
@@ -654,6 +689,7 @@ cmd_deploy() {
   if [ "${asked}" = true ]; then
     gum style --border rounded --padding "0 1" >&2 \
       "Site:      ${PROJECT}" "Namespace: ${NAMESPACE}" \
+      "Organisation: ${ORGANISATION} (its services: namespace ${SERVICES_NAMESPACE})" \
       "Domain:    ${DOMAIN:-(none, node IPs)}" \
       "Let's Encrypt: $(if [ -n "$(wildcard_for "${DOMAIN}")" ]; then echo "*.${WILDCARD_DOMAIN} (${WILDCARD_ENVIRONMENT}, ${WILDCARD_PROVIDER:-$(dns_default)})"; elif [ -n "${DOMAIN}" ]; then echo "${ACME_ENVIRONMENT}, DNS provider ${ACME_PROVIDER:-$(dns_default)}"; else echo "-"; fi)" \
       "Node IPs:  ${NODE_IPS}" "PHP:       ${PHP_VERSION}" \
@@ -1977,8 +2013,8 @@ cmd_wait_certificate() {
 
 # --- new: create a site in projects/<site>/ ------------------------------------------
 cmd_new() {
-  local name="" domain="" domain_set=false acme="" namespace="" node_ips=false from="" php="" garage_ui=""
-  local usage="Usage: ./kate new [<site>] [--domain <domain>] [--acme staging|production] [--namespace <ns>] [--php <version>] [--node-ips] [--garage-ui|--no-garage-ui] [--from <site>]"
+  local name="" domain="" domain_set=false acme="" namespace="" node_ips=false from="" php="" garage_ui="" org=""
+  local usage="Usage: ./kate new [<site>] [--org <organisation>] [--domain <domain>] [--acme staging|production] [--namespace <ns>] [--php <version>] [--node-ips] [--garage-ui|--no-garage-ui] [--from <site>]"
   while [ $# -gt 0 ]; do
     case "$1" in
       --domain) [ $# -ge 2 ] || fail "${usage}"; domain="$2"; domain_set=true; shift 2 ;;
@@ -1989,6 +2025,7 @@ cmd_new() {
       --no-garage-ui) garage_ui=false; shift ;;
       --from) [ $# -ge 2 ] || fail "${usage}"; from="$2"; shift 2 ;;
       --php) [ $# -ge 2 ] || fail "${usage}"; php="$2"; shift 2 ;;
+      --org) [ $# -ge 2 ] || fail "${usage}"; org="$2"; shift 2 ;;
       -*) fail "${usage}" ;;
       *) [ -z "${name}" ] || fail "${usage}"; name="$1"; shift ;;
     esac
@@ -2013,6 +2050,19 @@ cmd_new() {
     fi
   fi
   [ -f "${ROOT}/projects/${from}/composer.json" ] || fail "no projects/${from}/composer.json"
+
+  # Its organisation: whose Solr and Keycloak it uses (this checkout's, no cluster needed)
+  if [ -z "${org}" ]; then
+    org=default
+    if interactive; then
+      local orgs=() new_org="${ORGANISATION_NEW}"
+      mapfile -t orgs < <({ echo default; organisations_local; } | sort -u)
+      org="$(gum choose --header "Organisation (its Solr and Keycloak are for its sites only)" --selected default "${orgs[@]}" "${new_org}")"
+      [ "${org}" != "${new_org}" ] \
+        || org="$(gum input --header "Name of the new organisation (lowercase letters, digits, dashes)" --placeholder acme)"
+    fi
+  fi
+  organisation_set "${org}"
 
   if [ "${domain_set}" = false ]; then
     domain="$(ask_input "--domain" "Domain (empty: answer on the node IPs instead, one site only)" "" "${name}.example.com")"
@@ -2088,6 +2138,7 @@ cmd_new() {
   [ "${namespace}" = "${name}" ] || NS="${namespace}" yq -i '.namespace = strenv(NS)' "${dir}/kate.yaml"
   [ "${node_ips}" = false ] || yq -i '.nodeIPs = true' "${dir}/kate.yaml"
   PHP="${php}" yq -i '.php = strenv(PHP)' "${dir}/kate.yaml"
+  [ "${ORGANISATION}" = default ] || ORG="${ORGANISATION}" yq -i '.organisation = strenv(ORG)' "${dir}/kate.yaml"
   [ "${garage_ui}" = false ] || yq -i '.garage.ui = true' "${dir}/kate.yaml"
 
   step "Created projects/${name}"
@@ -2245,11 +2296,20 @@ cmd_password() {
     url="https://$(helm -n "${SERVICES_NAMESPACE}" get values "${SERVICES_RELEASE}" -o json | jq -r '.keycloak.domain')/admin/"
   else
     if [ -z "${project}" ]; then
-      local deployed
+      local options=() keycloak_admin="Keycloak admin (an organisation's)" deployed
+      interactive || fail "missing <site>: pass it on the command line (or --keycloak)"
       deployed="$(deployed_sites)"
-      [ -n "${deployed}" ] || fail "no deployed site found"
-      # shellcheck disable=SC2086 # one site per line
-      project="$(ask_choose "<site>" "Backend login of which site?" ${deployed})"
+      mapfile -t options < <(grep . <<<"${deployed}" || true)
+      # Keycloak's admin login is a choice too, where one runs
+      [ -z "$(kubectl get deployments -A -l app.kubernetes.io/name=keycloak -o name 2>/dev/null)" ] || options+=("${keycloak_admin}")
+      [ ${#options[@]} -gt 0 ] || fail "no deployed site found"
+      project="$(ask_choose "<site>" "Login of which site?" "${options[@]}")"
+      if [ "${project}" = "${keycloak_admin}" ]; then
+        local again=(--keycloak)
+        [ "${copy}" = false ] || again+=(--copy)
+        cmd_password "${again[@]}"
+        return
+      fi
     fi
     site_namespace "${project}"
     local domain
@@ -2411,8 +2471,12 @@ cmd_services() {
     esac
   done
   set -- ${rest[@]+"${rest[@]}"}
-  local action="${1:-status}"
+  local action="${1:-}"
   [ $# -eq 0 ] || shift
+  if [ -z "${action}" ] && [ "${MENU}" = true ]; then
+    action="$(gum choose --header "Services: what?" status up off logs)"
+  fi
+  action="${action:-status}"
   [[ "${action}" == status || "${action}" == up || "${action}" == off || "${action}" == logs ]] || fail "${usage}"
   need kubectl helm jq yq
   connect
@@ -2441,11 +2505,19 @@ cmd_services() {
         esac
       done
       need openssl
-      organisation_pick "${org}"
+      organisation_pick "${org}" new
+      # nothing named: on a terminal, which to switch on (otherwise only an update)
+      if [ "${solr}" = false ] && [ "${keycloak}" = false ] && interactive; then
+        local chosen
+        chosen="$(gum choose --no-limit --header "Switch on for organisation ${ORGANISATION} (space to select, none: only update what runs)" Solr Keycloak || true)"
+        ! grep -qx Solr <<<"${chosen}" || solr=true
+        ! grep -qx Keycloak <<<"${chosen}" || keycloak=true
+      fi
       wildcard_from_cluster
       services_up "${solr}" "${keycloak}"
       ;;
     off)
+      if [ $# -eq 0 ] && interactive; then set -- "$(gum choose --header "Switch which service off?" solr keycloak)"; fi
       [ $# -eq 1 ] && [[ "$1" == solr || "$1" == keycloak ]] || fail "${usage}"
       organisation_pick "${org}"
       local users
@@ -2491,24 +2563,41 @@ cmd_services() {
 # namespace, the ServiceAccount "deployer" there with a token, its bindings.
 # --rotate replaces the token: the kubeconfig from before stops working.
 cmd_org() {
-  local usage="Usage: ./kate org kubeconfig <organisation> [--rotate]"
-  [ "${1:-}" = kubeconfig ] || fail "${usage}"
-  shift
-  local org="" rotate=false
+  local usage="Usage: ./kate org kubeconfig [<organisation>] [--rotate] [--output <file>]"
+  # the only subcommand: a terminal may leave it out
+  if [ "${1:-}" = kubeconfig ]; then shift
+  elif [ $# -eq 0 ] && interactive; then :
+  else fail "${usage}"
+  fi
+  local org="" rotate=false output=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --rotate) rotate=true ;;
+      --output) [ $# -ge 2 ] || fail "${usage}"; output="$2"; shift ;;
+      --output=*) output="${1#--output=}" ;;
       -*) fail "${usage}" ;;
       *) [ -z "${org}" ] || fail "${usage}"; org="$1" ;;
     esac
     shift
   done
-  [ -n "${org}" ] || fail "${usage}"
   need kubectl jq yq
   connect
   { [ -z "${DEPLOYER_ORG}" ] && kubectl auth can-i '*' '*' --all-namespaces -q 2>/dev/null; } \
     || fail "./kate org needs the cluster admin's kubeconfig"
-  organisation_set "${org}"
+  organisation_pick "${org}" new
+  # The kubeconfig holds a token: into a file, never onto a terminal
+  if [ -z "${output}" ] && [ -t 1 ]; then
+    interactive || fail "the kubeconfig holds a token: --output <file>, or redirect it (> file)"
+    output="$(gum input --header "Write the kubeconfig of ${ORGANISATION} to (a file only you can read)" --value "kubeconfig-${ORGANISATION}")"
+    [ -n "${output}" ] || fail "cancelled"
+  fi
+  if [ -n "${output}" ]; then
+    [ ! -e "${output}" ] || { interactive && gum confirm --default=false "${output} exists. Replace it?"; } \
+      || fail "${output} exists already"
+    [ "${rotate}" = true ] || ! interactive || ! kubectl -n "${SERVICES_NAMESPACE}" get secret deployer-token >/dev/null 2>&1 \
+      || ! gum confirm --default=false "Replace the token too (--rotate)? The kubeconfigs given out before stop working." \
+      || rotate=true
+  fi
 
   step "Deploy credentials of organisation ${ORGANISATION} (namespace ${SERVICES_NAMESPACE})"
   kubectl apply -f "${ROOT}/k8s/organisations/" >/dev/null
@@ -2578,13 +2667,21 @@ YAML
   ca="$(kubectl --kubeconfig "${KUBECONFIG_CLUSTER}" config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')"
   note "For the organisation's pipelines (KUBECONFIG). It works in the namespaces of ${ORGANISATION} and nowhere else."
   note "A site that exists already joins the organisation by one deploy of the cluster admin with organisation: ${ORGANISATION} in its kate.yaml."
-  # stdout, so ./kate org kubeconfig <organisation> > file works; the token never passes a command line
-  SERVER="${server}" CA="${ca}" TOKEN="${token}" NAME="kate-${ORGANISATION}" yq -n '
+  # --output, else stdout (> file); the token never passes a command line
+  local kubeconfig
+  kubeconfig="$(SERVER="${server}" CA="${ca}" TOKEN="${token}" NAME="kate-${ORGANISATION}" yq -n '
     .apiVersion = "v1" | .kind = "Config" |
     .clusters = [{"name": strenv(NAME), "cluster": {"server": strenv(SERVER), "certificate-authority-data": strenv(CA)}}] |
     .users = [{"name": "deployer", "user": {"token": strenv(TOKEN)}}] |
     .contexts = [{"name": strenv(NAME), "context": {"cluster": strenv(NAME), "user": "deployer"}}] |
-    .current-context = strenv(NAME)'
+    .current-context = strenv(NAME)')"
+  if [ -n "${output}" ]; then
+    (umask 077 && printf '%s\n' "${kubeconfig}" > "${output}")
+    chmod 600 "${output}"
+    step "Written to ${output} (only you can read it): put it into the organisation's CI as KUBECONFIG, then delete it here"
+  else
+    printf '%s\n' "${kubeconfig}"
+  fi
 }
 
 # composer_auth: logins for private Composer repositories, as JSON: COMPOSER_AUTH
@@ -2608,9 +2705,21 @@ composer_auth() {
 # written as the calling user. The base image has no composer: a tiny image
 # on top adds it from composer:2 (cached by docker).
 cmd_composer() {
-  [ $# -ge 1 ] && [[ "$1" != -* ]] || fail "Usage: ./kate composer <site> [<composer arguments>], e.g. ./kate composer shop require vendor/package"
+  local usage="Usage: ./kate composer <site> [<composer arguments>], e.g. ./kate composer shop require vendor/package"
+  if [ $# -eq 0 ]; then
+    interactive || fail "${usage}"
+    # shellcheck disable=SC2046 # one site per line
+    set -- "$(ask_choose "<site>" "Composer for which site?" $(list_projects))"
+  fi
+  [[ "$1" != -* ]] || fail "${usage}"
   load_project "$1"
   shift
+  if [ $# -eq 0 ] && [ "${MENU}" = true ]; then
+    local words
+    words="$(gum input --header "composer … (in projects/${PROJECT})" --placeholder "require vendor/package")"
+    # shellcheck disable=SC2086 # the arguments, split like on a command line
+    [ -z "${words}" ] || set -- ${words}
+  fi
   need docker
   local base tag
   base="${BASE_IMAGE}:${PHP_VERSION}$([ "${IMGPROXY}" = true ] && echo -imgproxy || true)"
@@ -2931,16 +3040,16 @@ _kate() {
       new:--from) words="${sites}" ;;
       deploy:--site-config) mapfile -t COMPREPLY < <(compgen -f -- "${cur}"); return ;;
       manifests:--issuer) words="letsencrypt letsencrypt-staging" ;;
-      new:--domain | new:--namespace | values:--hostname | values:--trusted-host | manifests:--hostname | logs:--since | logs:--tail | services:--since | services:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port | solr:--address | solr:--port | solr:--org | services:--org | password:--org) COMPREPLY=(); return ;;
+      new:--domain | new:--namespace | new:--org | org:--output | values:--hostname | values:--trusted-host | manifests:--hostname | logs:--since | logs:--tail | services:--since | services:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port | solr:--address | solr:--port | solr:--org | services:--org | password:--org) COMPREPLY=(); return ;;
       *)
         case "${cmd}" in
           deploy) words="${deployable} --all --no-build --site-dir --site-config" ;;
-          new) words="--domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from" ;;
+          new) words="--org --domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from" ;;
           remove) words="${sites} --yes --delete-volumes" ;;
           password) words="${sites} --copy --keycloak --org" ;;
           garage) words="${sites} --address --port --copy" ;;
           solr) words="--org --address --port" ;;
-          org) words="kubeconfig --rotate" ;;
+          org) words="kubeconfig --rotate --output" ;;
           services)
             case "${COMP_WORDS[2]:-}" in
               up) words="--solr --keycloak --org" ;;
@@ -3009,16 +3118,16 @@ _kate() {
     new:--from) compadd -a sites; return ;;
     deploy:--site-config) _files; return ;;
     manifests:--issuer) compadd letsencrypt letsencrypt-staging; return ;;
-    new:--domain|new:--namespace|values:--hostname|values:--trusted-host|manifests:--hostname|logs:--since|logs:--tail|services:--since|services:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port|solr:--address|solr:--port|solr:--org|services:--org|password:--org) _message 'value'; return ;;
+    new:--domain|new:--namespace|new:--org|org:--output|values:--hostname|values:--trusted-host|manifests:--hostname|logs:--since|logs:--tail|services:--since|services:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port|solr:--address|solr:--port|solr:--org|services:--org|password:--org) _message 'value'; return ;;
   esac
   case "${cmd}" in
     deploy) compadd -- ${sites:#kate}; compadd -- --all --no-build --site-dir --site-config ;;
-    new) compadd -- --domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from ;;
+    new) compadd -- --org --domain --acme --namespace --php --node-ips --garage-ui --no-garage-ui --from ;;
     remove) compadd -a sites; compadd -- --yes --delete-volumes ;;
     password) compadd -a sites; compadd -- --copy --keycloak --org ;;
     garage) compadd -a sites; compadd -- --address --port --copy ;;
     solr) compadd -- --org --address --port ;;
-    org) compadd kubeconfig; compadd -- --rotate ;;
+    org) compadd kubeconfig; compadd -- --rotate --output ;;
     services)
       case "${words[3]}" in
         up) compadd -- --solr --keycloak --org ;;
@@ -3088,9 +3197,12 @@ usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 
 command="${1:-}"
 [ $# -eq 0 ] || shift
+# MENU: the command came from the menu, so it asks for what it needs
+MENU=false
 if [ -z "${command}" ]; then
   interactive || { usage; exit 1; }
-  command="$(gum choose --header "typo3-kate" deploy new status logs password garage services solr certificates reprocess dns remove autocomplete help)"
+  command="$(gum choose --header "typo3-kate" deploy new status logs password garage services solr org certificates reprocess composer dns remove autocomplete help)"
+  MENU=true
 fi
 case "${command}" in
   deploy) cmd_deploy "$@" ;;

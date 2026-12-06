@@ -17,7 +17,7 @@ Use one organisation per owner: a company, a customer, a team. Sites inside one 
 organisation: acme
 ```
 
-That is all a site needs. A site without `organisation:` is in the organisation `default`, whose services live in the namespace `kate-services`, so a cluster without organisations works as before.
+That is all a site needs; `./kate new` asks for it (or `--org acme`). A site without `organisation:` is in the organisation `default`, whose services live in the namespace `kate-services`, so a cluster without organisations works as before.
 
 `./kate deploy` labels the site's namespace with its organisation (`typo3-kate/organisation=acme`). The organisation's services get the namespace `org-acme`; no site can use a namespace that starts with `org-`.
 
@@ -44,7 +44,7 @@ For `default` they stay at the top level (`solr:`, `keycloak:`), as described in
 ./kate password --keycloak --org acme
 ```
 
-Without `--org` these commands use the only organisation there is, or ask which one.
+Without `--org` these commands use the only organisation there is, or ask which one. A name that neither the cluster nor this checkout knows is taken for a typo: only `./kate services up` and `./kate org` start a new organisation, after asking on a terminal.
 
 ### Move a site
 
@@ -61,9 +61,10 @@ Each organisation that uses both services runs its own Solr, Keycloak and Keyclo
 By default every pipeline deploys with the cluster admin's kubeconfig and could read any site's Secrets. An organisation's own kubeconfig works in that organisation's namespaces and nowhere else:
 
 ```sh
-./kate org kubeconfig acme > kubeconfig-acme     # as the cluster admin
-chmod 600 kubeconfig-acme
+./kate org kubeconfig acme --output kubeconfig-acme   # as the cluster admin; the file is readable by you only
 ```
+
+Without `--output`, a terminal asks for the file name; the kubeconfig holds a token and is never printed onto a terminal. Redirected (`> file`) it goes to stdout.
 
 Give the file to the organisation's pipelines as `KUBECONFIG` ([Deploy from GitLab CI](./gitlab-ci)). `./kate` then deploys, removes and inspects that organisation's sites as usual. To replace the token, e.g. after it leaked, run `./kate org kubeconfig acme --rotate`: the old file stops working.
 
