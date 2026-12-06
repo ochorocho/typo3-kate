@@ -138,6 +138,8 @@ load_project() {
     || fail "domain in ${SITE_FILE} is not a domain (lowercase, e.g. shop.example.com): ${DOMAIN}"
   ACME_ENVIRONMENT="$(setting '.acme.environment // "staging"' staging)"
   NODE_IPS="$(setting '.nodeIPs // false' false)"
+  [[ "${NODE_IPS}" == true || "${NODE_IPS}" == false ]] \
+    || fail "nodeIPs in ${SITE_FILE} must be true or false"
   [ -n "${DOMAIN}" ] || NODE_IPS=true
   [[ "${ACME_ENVIRONMENT}" == staging || "${ACME_ENVIRONMENT}" == production ]] \
     || fail "acme.environment in ${SITE_FILE} must be staging or production"
@@ -302,6 +304,18 @@ connect() {
 
 k() { kubectl -n "${NAMESPACE}" "$@"; }
 secret_value() { k get secret "$1" -o jsonpath="{.data.$2}" | base64 -d; }
+# Secrets never pass a command line (ps shows those): callers put the values
+# into the environment of jq (env.NAME) and pipe its output here.
+# secret_manifest <name> <jq object of stringData> [<label>]: a Secret, as JSON
+secret_manifest() {
+  NAME="$1" LABEL="${3:-}" jq -n "{apiVersion: \"v1\", kind: \"Secret\", type: \"Opaque\",
+    metadata: ({name: env.NAME} + (if env.LABEL != \"\" then {labels: {(env.LABEL): \"\"}} else {} end)),
+    stringData: $2}"
+}
+# secret_patch <name> <jq object of stringData>: merge keys into a Secret of the site
+secret_patch() {
+  jq -n "{stringData: $2}" | k patch secret "$1" --type merge --patch-file /dev/stdin >/dev/null
+}
 
 # --- values: Helm values from a site's URL and domain ----------------------------
 #   --hostname <domain>  the site's own Gateway "site" (manifests), routes for this host only
@@ -586,10 +600,12 @@ cmd_deploy() {
     arch="$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')"
     tag="${IMAGE_TAG:-$(git -C "${PROJECT_DIR}" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
     step "Building ${image}:${tag} for linux/${arch}"
-    # A BuildKit builder that may push to the plain-HTTP cluster registry.
-    if ! docker buildx inspect "${BUILDER}" >/dev/null 2>&1; then
+    # A BuildKit builder that may push to the plain-HTTP cluster registry. Its
+    # registry is fixed when it is created, so each registry address has its own.
+    local builder="${BUILDER}-${REGISTRY//[.:]/-}"
+    if ! docker buildx inspect "${builder}" >/dev/null 2>&1; then
       printf '[registry."%s"]\n  http = true\n  insecure = true\n' "${REGISTRY}" > "${WORK_DIR}/buildkitd.toml"
-      docker buildx create --name "${BUILDER}" --driver docker-container --buildkitd-config "${WORK_DIR}/buildkitd.toml" >/dev/null
+      docker buildx create --name "${builder}" --driver docker-container --buildkitd-config "${WORK_DIR}/buildkitd.toml" >/dev/null
     fi
     # The site goes in as its own build context (stage "site" in the
     # Dockerfile), wherever it lives, without what never enters the image
@@ -603,7 +619,7 @@ cmd_deploy() {
     local build_secret=()
     (umask 077; composer_auth > "${WORK_DIR}/composer-auth.json")
     [ ! -s "${WORK_DIR}/composer-auth.json" ] || build_secret=(--secret "id=composer_auth,src=${WORK_DIR}/composer-auth.json")
-    docker buildx build --builder "${BUILDER}" --platform "linux/${arch}" ${build_secret[@]+"${build_secret[@]}"} \
+    docker buildx build --builder "${builder}" --platform "linux/${arch}" ${build_secret[@]+"${build_secret[@]}"} \
       -f "${ROOT}/docker/Dockerfile" --build-context site="${WORK_DIR}/site" --build-arg PROJECT="${PROJECT}" \
       --build-arg PHP_VERSION="${PHP_VERSION}" --build-arg BASE_IMAGE="${BASE_IMAGE}" \
       --build-arg BASE_VARIANT="$([ "${IMGPROXY}" = true ] && echo -imgproxy || true)" -t "${image}:${tag}" \
@@ -628,58 +644,47 @@ cmd_deploy() {
     kubectl label namespace "${NAMESPACE}" gateway-access- >/dev/null
   fi
 
+  # Each Secret on its own, so a deploy that stopped in between goes on:
+  # MariaDB's and Valkey's passwords are the ones typo3-env has
   if ! k get secret typo3-env >/dev/null 2>&1; then
     note "Creating Secrets with random passwords"
-    local db_password valkey_password
-    db_password="$(openssl rand -hex 24)"
-    valkey_password="$(openssl rand -hex 24)"
-    k create secret generic typo3-env \
-      --from-literal=TYPO3_ENCRYPTION_KEY="$(openssl rand -hex 48)" \
-      --from-literal=TYPO3_DB_PASSWORD="${db_password}" \
-      --from-literal=TYPO3_VALKEY_PASSWORD="${valkey_password}" >/dev/null
-    k create secret generic typo3-mariadb \
-      --from-literal=root-password="$(openssl rand -hex 24)" \
-      --from-literal=typo3-password="${db_password}" >/dev/null
-    k label secret typo3-mariadb k8s.mariadb.com/watch= >/dev/null
-    k create secret generic typo3-valkey --from-literal=password="${valkey_password}" >/dev/null
+    A="$(openssl rand -hex 48)" B="$(openssl rand -hex 24)" C="$(openssl rand -hex 24)" secret_manifest typo3-env \
+      '{TYPO3_ENCRYPTION_KEY: env.A, TYPO3_DB_PASSWORD: env.B, TYPO3_VALKEY_PASSWORD: env.C}' | k create -f - >/dev/null
+  fi
+  if ! k get secret typo3-mariadb >/dev/null 2>&1; then
+    A="$(openssl rand -hex 24)" B="$(secret_value typo3-env TYPO3_DB_PASSWORD)" secret_manifest typo3-mariadb \
+      '{"root-password": env.A, "typo3-password": env.B}' k8s.mariadb.com/watch | k create -f - >/dev/null
+  fi
+  if ! k get secret typo3-valkey >/dev/null 2>&1; then
+    A="$(secret_value typo3-env TYPO3_VALKEY_PASSWORD)" secret_manifest typo3-valkey '{password: env.A}' | k create -f - >/dev/null
   fi
   # The backend login (admin.username in kate.yaml; the first install creates it)
   if ! k get secret typo3-admin >/dev/null 2>&1; then
-    k create secret generic typo3-admin \
-      --from-literal=username="${ADMIN_USERNAME}" \
-      --from-literal=password="$(openssl rand -base64 18 | tr -d '/+=')A1." >/dev/null
+    A="${ADMIN_USERNAME}" B="$(openssl rand -base64 18 | tr -d '/+=')A1." secret_manifest typo3-admin \
+      '{username: env.A, password: env.B}' | k create -f - >/dev/null
   fi
   # Garage (S3): created separately, so clusters from before Garage get it too.
   if ! k get secret typo3-garage >/dev/null 2>&1; then
     note "Creating the Garage Secret"
-    k create secret generic typo3-garage \
-      --from-literal=rpc-secret="$(openssl rand -hex 32)" \
-      --from-literal=admin-token="$(openssl rand -base64 32)" \
-      --from-literal=access-key="GK$(openssl rand -hex 12)" \
-      --from-literal=secret-key="$(openssl rand -hex 32)" >/dev/null
+    A="$(openssl rand -hex 32)" B="$(openssl rand -base64 32)" C="GK$(openssl rand -hex 12)" D="$(openssl rand -hex 32)" \
+      secret_manifest typo3-garage '{"rpc-secret": env.A, "admin-token": env.B, "access-key": env.C, "secret-key": env.D}' \
+      | k create -f - >/dev/null
   fi
   if [ -z "$(k get secret typo3-env -o jsonpath='{.data.TYPO3_S3_KEY}')" ]; then
     note "Adding the S3 credentials to typo3-env"
-    k patch secret typo3-env --type merge -p "$(jq -n \
-      --arg key "$(secret_value typo3-garage access-key)" \
-      --arg secret "$(secret_value typo3-garage secret-key)" \
-      '{stringData: {TYPO3_S3_KEY: $key, TYPO3_S3_SECRET: $secret}}')" >/dev/null
+    A="$(secret_value typo3-garage access-key)" B="$(secret_value typo3-garage secret-key)" \
+      secret_patch typo3-env '{TYPO3_S3_KEY: env.A, TYPO3_S3_SECRET: env.B}'
   fi
   # imgproxy signing key and salt: always present, so imgproxy.enabled can be switched on any time
   if [ -z "$(k get secret typo3-env -o jsonpath='{.data.IMGPROXY_KEY}')" ]; then
     note "Adding the imgproxy signing key to typo3-env"
-    k patch secret typo3-env --type merge -p "$(jq -n \
-      --arg key "$(openssl rand -hex 64)" \
-      --arg salt "$(openssl rand -hex 64)" \
-      '{stringData: {IMGPROXY_KEY: $key, IMGPROXY_SALT: $salt}}')" >/dev/null
+    A="$(openssl rand -hex 64)" B="$(openssl rand -hex 64)" secret_patch typo3-env '{IMGPROXY_KEY: env.A, IMGPROXY_SALT: env.B}'
   fi
   # Mercure JWT keys: always present, so mercure.enabled can be switched on any time.
   if [ -z "$(k get secret typo3-env -o jsonpath='{.data.MERCURE_PUBLISHER_JWT_KEY}')" ]; then
     note "Adding the Mercure JWT keys to typo3-env"
-    k patch secret typo3-env --type merge -p "$(jq -n \
-      --arg pub "$(openssl rand -hex 32)" \
-      --arg sub "$(openssl rand -hex 32)" \
-      '{stringData: {MERCURE_PUBLISHER_JWT_KEY: $pub, MERCURE_SUBSCRIBER_JWT_KEY: $sub}}')" >/dev/null
+    A="$(openssl rand -hex 32)" B="$(openssl rand -hex 32)" \
+      secret_patch typo3-env '{MERCURE_PUBLISHER_JWT_KEY: env.A, MERCURE_SUBSCRIBER_JWT_KEY: env.B}'
   fi
 
   # 3. routing: Gateway, certificate, media route
@@ -764,11 +769,14 @@ cmd_deploy() {
   fi
 
   # 5. first install
+  # The root password is in the container's own environment (mariadb-operator
+  # sets MARIADB_ROOT_PASSWORD): it never passes this machine's command line
   mariadb_root() {
+    # shellcheck disable=SC2016 # expanded by the pod's shell
     k exec -i typo3-mariadb-0 -c mariadb -- \
-      mariadb -uroot -p"$(secret_value typo3-mariadb root-password)" typo3 "$@"
+      sh -c 'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" exec mariadb -uroot typo3 "$@"' sh "$@"
   }
-  local first_install=false
+  local first_install=false bootstrapped=false
   local admin_in_secret
   admin_in_secret="$(secret_value typo3-admin username)"
   if [ -z "$(mariadb_root -N -e "SHOW TABLES LIKE 'be_users'")" ]; then
@@ -818,7 +826,7 @@ spec:
           --driver=mysqli --host=typo3-mariadb --port=3306 --dbname=typo3 --username=typo3
           --password="\$TYPO3_DB_PASSWORD"
           --admin-username="\$ADMIN_USERNAME" --admin-user-password="\$ADMIN_PASSWORD"
-          --admin-email="${ADMIN_EMAIL}" --project-name="${PROJECT}"
+          --admin-email="\$ADMIN_EMAIL" --project-name="${PROJECT}"
       envFrom:
         - secretRef:
             name: typo3-env
@@ -831,11 +839,13 @@ spec:
         - name: ADMIN_PASSWORD
           valueFrom:
             secretKeyRef: {name: typo3-admin, key: password}
+        - name: ADMIN_EMAIL
+          value: $(jq -n --arg v "${ADMIN_EMAIL}" '$v')
 YAML
     local phase="" _
     note "Waiting for typo3 setup (up to 10 minutes)"
     for _ in $(seq 1 120); do
-      phase="$(k get pod typo3-install -o jsonpath='{.status.phase}')"
+      phase="$(k get pod typo3-install -o jsonpath='{.status.phase}' 2>/dev/null || true)"
       [[ "${phase}" == Succeeded || "${phase}" == Failed ]] && break
       sleep 5
     done
@@ -843,12 +853,21 @@ YAML
       k logs typo3-install --all-containers --tail=40 >&2 || true
       fail "typo3 setup ${phase:-did not finish} (pod typo3-install kept for inspection)"
     fi
-    k logs typo3-install | grep -vE '"level":"(debug|info|notice)"' | tail -5 >&2
+    k logs typo3-install | { grep -vE '"level":"(debug|info|notice)"' || true; } | tail -5 >&2
     k delete pod typo3-install >/dev/null
-    mariadb_root < "${ROOT}/k8s/bootstrap.sql"
-    note "Root page, About and Contact created"
   elif [ "${admin_in_secret}" != "${ADMIN_USERNAME}" ]; then
     note "admin.username ${ADMIN_USERNAME} only applies to a new install: this site's backend user stays ${admin_in_secret}"
+  fi
+  # The first pages, once. Not tied to the install above: a deploy that
+  # stopped right after `typo3 setup` still gets them the next time. Never
+  # for a site that is marked as installed, even with all its pages deleted.
+  if [ "$(jq -r '.metadata.annotations["typo3-kate/installed"] // ""' <<<"${existing:-null}")" != true ]; then
+    if [ "$(mariadb_root -N -e 'SELECT COUNT(*) FROM pages')" = 0 ]; then
+      mariadb_root < "${ROOT}/k8s/bootstrap.sql"
+      bootstrapped=true
+      note "Root page, About and Contact created"
+    fi
+    kubectl annotate namespace "${NAMESPACE}" --overwrite typo3-kate/installed=true >/dev/null
   fi
 
   # 6. helm
@@ -897,7 +916,7 @@ YAML
       ${imgproxy_args[@]+"${imgproxy_args[@]}"} \
       "${service_args[@]}" \
       --wait --timeout 15m
-  if [ "${first_install}" = true ]; then
+  if [ "${first_install}" = true ] || [ "${bootstrapped}" = true ]; then
     k exec deploy/"${RELEASE}"-backend -- vendor/bin/typo3 cache:flush >/dev/null   # caches in Valkey are shared
   fi
 
@@ -1036,12 +1055,9 @@ services_up() {
   kubectl annotate namespace "${SERVICES_NAMESPACE}" --overwrite typo3-kate/keycloak-domain="${KEYCLOAK_DOMAIN}" >/dev/null
   if [ "${KEYCLOAK_ON}" = true ]; then
     if ! ks get secret keycloak >/dev/null 2>&1; then
-      ks create secret generic keycloak \
-        --from-literal=root-password="$(openssl rand -hex 24)" \
-        --from-literal=db-password="$(openssl rand -hex 24)" \
-        --from-literal=admin-username=admin \
-        --from-literal=admin-password="$(openssl rand -base64 18 | tr -d '/+=')A1." >/dev/null
-      ks label secret keycloak k8s.mariadb.com/watch= >/dev/null
+      A="$(openssl rand -hex 24)" B="$(openssl rand -hex 24)" C="$(openssl rand -base64 18 | tr -d '/+=')A1." \
+        secret_manifest keycloak '{"root-password": env.A, "db-password": env.B, "admin-username": "admin", "admin-password": env.C}' \
+        k8s.mariadb.com/watch | ks create -f - >/dev/null
     fi
     ks apply -f "${ROOT}/k8s/services/keycloak-mariadb.yaml" >/dev/null
     wait_for "Keycloak's MariaDB" kubectl -n "${SERVICES_NAMESPACE}" wait mariadb/keycloak-mariadb --for=condition=Ready --timeout=10m
@@ -1604,8 +1620,9 @@ dns_token() {
 hcloud() {
   local method="$1" path="$2" body="${3:-}" out code
   out="$(mktemp)"
+  # the token as a header "file" (printf is a shell builtin), so ps never shows it
   code="$(curl -gsS -o "${out}" -w '%{http_code}' -X "${method}" \
-    -H "Authorization: Bearer ${DNS_TOKEN}" -H "Content-Type: application/json" \
+    -H @<(printf 'Authorization: Bearer %s\n' "${DNS_TOKEN}") -H "Content-Type: application/json" \
     ${body:+--data "${body}"} "${HCLOUD_API}${path}")" || { rm -f "${out}"; fail "Hetzner API not reachable"; }
   if [ "${code}" = 404 ]; then rm -f "${out}"; return 0; fi
   if [ "${code}" -ge 300 ]; then
@@ -2256,10 +2273,12 @@ composer_auth() {
 # --- composer: for a site, with its own PHP ------------------------------------------------
 # Runs composer in projects/<site>/ inside the site's base image (its php: and
 # imgproxy variant), so PHP and extensions match the production image and the
-# host's PHP doesn't matter. The repository is mounted whole, so the path
-# repositories ../../packages/* and packages/* resolve; files are written as
-# the calling user. The base image has no composer: a tiny image on top adds
-# it from composer:2 (cached by docker).
+# host's PHP doesn't matter. Only the site and the shared packages/ are
+# mounted (read-only), at their places in the repository, so the path
+# repositories ../../packages/* and packages/* resolve: a package's scripts
+# and plugins see neither ./kate-global.yaml nor the other sites. Files are
+# written as the calling user. The base image has no composer: a tiny image
+# on top adds it from composer:2 (cached by docker).
 cmd_composer() {
   [ $# -ge 1 ] && [[ "$1" != -* ]] || fail "Usage: ./kate composer <site> [<composer arguments>], e.g. ./kate composer shop require vendor/package"
   load_project "$1"
@@ -2283,12 +2302,14 @@ cmd_composer() {
   local tty=()
   [ ! -t 0 ] || [ ! -t 1 ] || tty=(-t)
   note "composer $* in projects/${PROJECT} (PHP ${PHP_VERSION})"
-  docker run --rm -i ${tty[@]+"${tty[@]}"} \
+  # COMPOSER_AUTH by name only: docker takes its value from the environment
+  COMPOSER_AUTH="${auth}" docker run --rm -i ${tty[@]+"${tty[@]}"} \
     -u "$(id -u):$(id -g)" \
-    -v "${ROOT}:/src" -w "/src/projects/${PROJECT}" \
+    -v "${ROOT}/projects/${PROJECT}:/src/projects/${PROJECT}" -w "/src/projects/${PROJECT}" \
+    -v "${ROOT}/packages:/src/packages:ro" \
     -v "${cache}:/composer-cache" \
     -e HOME=/tmp -e COMPOSER_HOME=/tmp/composer -e COMPOSER_CACHE_DIR=/composer-cache \
-    ${auth:+-e COMPOSER_AUTH="${auth}"} \
+    ${auth:+-e COMPOSER_AUTH} \
     "${tag}" composer "$@"
 }
 

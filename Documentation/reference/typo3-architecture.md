@@ -8,7 +8,7 @@ The TYPO3 layer is taken from [bmack/typo3-k8s-starter](https://github.com/bmack
 |---|---|
 | `k8s/charts/typo3/` | Helm chart: frontend and backend Deployments, migrations Job (Helm hook), scheduler CronJob, HPA, PDB, HTTPRoute, NetworkPolicy, hardened pods |
 | `config/system/additional.php`, `kubernetes.php`, `file-storages.yaml` | all configuration from `TYPO3_*` environment variables |
-| `packages/k8s-health` | `/_health/live` and `/_health/ready` (database + Valkey) |
+| `packages/k8s-health` | `/_health/live` and `/_health/ready` (database + both Valkeys) |
 | `packages/k8s-starter` | site package (Site Set `bmack/k8s-starter`) |
 | `projects/kate/composer.json`, `composer.lock` | TYPO3 v15 (`dev-main`), b13 S3 driver, stderr logging, distributed locks; moved into `projects/kate/`, path repository `../../packages/*` |
 | `docker/php/` | PHP settings of the image |

@@ -17,7 +17,9 @@ use TYPO3\CMS\Core\Http\JsonResponse;
 /**
  * /_health/live  -> process is up (liveness). Never checks dependencies,
  *                   otherwise a DB hiccup restarts every pod at once.
- * /_health/ready -> pod can serve traffic (readiness): DB + Valkey reachable.
+ * /_health/ready -> pod can serve traffic (readiness): DB + Valkey reachable,
+ *                   also the cache Valkey when it is an instance of its own
+ *                   (pages are rendered through its caches).
  *                   Deliberately NOT the homepage: a broken content element
  *                   must not take all pods out of rotation. Neither the
  *                   messenger worker nor Mercure count: pages work without them.
@@ -46,6 +48,10 @@ final readonly class HealthCheck implements MiddlewareInterface
             'database' => $this->databaseCheck->check(),
             'valkey' => $this->valkeyCheck->checkSessions(),
         ];
+        $caches = $this->valkeyCheck->checkCaches();
+        if ($caches !== null) {
+            $results['valkeyCache'] = $caches;
+        }
         $healthy = array_filter($results, static fn(CheckResult $result): bool => $result->status === Status::Error) === [];
 
         return new JsonResponse(

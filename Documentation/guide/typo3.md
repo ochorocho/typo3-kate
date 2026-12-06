@@ -110,7 +110,7 @@ The domain needs an A record pointing at your public IP and must be in a Hetzner
 
 ### Composer
 
-`./kate composer <site>` runs Composer for a site in its base image, with the site's PHP version and the same extensions as its production image (`ext-redis` included), so the PHP on your machine doesn't matter and `--ignore-platform-reqs` isn't needed. It works in `projects/<site>/` with the repository mounted (the path repositories resolve), writes files as you, uses your Composer cache and passes your `auth.json` on (`COMPOSER_AUTH` instead, when it is set). `./kate deploy` hands the same logins to the image build as a BuildKit secret, so private packages install there too:
+`./kate composer <site>` runs Composer for a site in its base image, with the site's PHP version and the same extensions as its production image (`ext-redis` included), so the PHP on your machine doesn't matter and `--ignore-platform-reqs` isn't needed. It works in `projects/<site>/` with only that folder and the shared `packages/` (read-only) mounted, so the path repositories resolve but a package's scripts see neither `kate-global.yaml` nor your other sites. It writes files as you, uses your Composer cache and passes your `auth.json` on (`COMPOSER_AUTH` instead, when it is set). `./kate deploy` hands the same logins to the image build as a BuildKit secret, so private packages install there too:
 
 ```sh
 ./kate composer kate install
@@ -253,7 +253,7 @@ Admins see the state of the services in the backend top bar, in **System Informa
 | Message queue | `bmack/k8s-health`, `sys_messenger_messages` | oldest waiting message older than 30 min (yellow: 5 min) |
 | Mercure hub | `ochorocho/typo3-mercure` | the hub doesn't answer at `MERCURE_URL` |
 
-Only database and Valkey count for `/_health/ready`: pages work without the worker and the hub.
+Only the database and Valkey (sessions and the cache instance) count for `/_health/ready`: pages work without the worker and the hub.
 
 ### Mercure
 

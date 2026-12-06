@@ -72,3 +72,27 @@ spec:
   username: keycloak
   host: "%"
   cleanupPolicy: Skip
+---
+# Only Keycloak (and mariadb-operator, which creates the database, user and
+# grant over SQL) may connect: not Solr, not the sites
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak-mariadb
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: keycloak-mariadb
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: keycloak
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: mariadb-system
+      ports:
+        - protocol: TCP
+          port: 3306

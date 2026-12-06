@@ -13,8 +13,8 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: shivammathur/setup-php@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: "8.5"
           tools: composer
@@ -36,7 +36,7 @@ jobs:
           echo "d842e06d93dbed90af48cb8dd10698db6f22e331fc40346bb37bbc753109edc2  ${archive}" | sha256sum -c -
           tar xzf "${archive}"
           sudo install "gum_${version}_Linux_x86_64/gum" /usr/local/bin/gum
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Helm chart
         # The same values as ./kate deploy, for every project: cluster.yaml,
         # the template's cluster-wide helm:, the site's URLs and routes, then
@@ -79,14 +79,18 @@ jobs:
           ./kate manifests --hostname shop.example.com --certificate-ref gateway-system/wildcard-tls > rendered-wildcard-routing.yaml
       - name: Kubernetes schemas
         run: |
-          curl -sSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          version=0.8.0
+          archive="kubeconform-linux-amd64.tar.gz"
+          curl -fsSLO "https://github.com/yannh/kubeconform/releases/download/v${version}/${archive}"
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  ${archive}" | sha256sum -c -
+          tar xzf "${archive}" kubeconform
           # k8s/platform/mariadb.yaml and k8s/services/ only have mariadb-operator CRDs, which kubeconform skips
           ./kubeconform -strict -summary -ignore-missing-schemas rendered-*.yaml k8s/platform/ k8s/services/
 
   image:
     # The runtime base for every PHP version, and on it the kate site's image,
-    # built locally: changes to docker/base.Dockerfile are tested here before
-    # .github/workflows/base-image.yml publishes them.
+    # built locally. .github/workflows/base-image.yml runs on its own: it
+    # checks what it built again before it moves the tags.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -98,7 +102,7 @@ jobs:
     env:
       BASE: typo3-kate-base:${{ matrix.php }}${{ matrix.variant.suffix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the base image
         run: |
           docker build -f docker/base.Dockerfile --build-arg PHP_VERSION=${{ matrix.php }} \

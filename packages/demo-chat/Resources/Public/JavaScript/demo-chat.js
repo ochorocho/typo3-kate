@@ -11,7 +11,9 @@ import AjaxRequest from '@typo3/core/ajax/ajax-request.js';
 const OPEN_KEY = 'typo3-kate-demo-chat:open';
 const MAX_MESSAGES = 200;
 const MAX_LENGTH = 1000;
+// A lost subscription is tried again after 10 s, then twice as long each time, at most 5 min
 const RETRY_MS = 10000;
+const RETRY_MAX_MS = 300000;
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
 
@@ -253,19 +255,28 @@ export class DemoChat extends LitElement {
     clearTimeout(this._retry);
   }
 
-  /** Subscribe: the hub URL and a fresh subscriber cookie, then the EventSource */
-  async _connect() {
+  /**
+   * Subscribe: the hub URL and a fresh subscriber cookie, then the EventSource.
+   * A retry is not the user's doing: it must not keep the backend session
+   * alive (skipSessionUpdate), or an open tab would never be logged out.
+   */
+  async _connect(retry = false) {
     clearTimeout(this._retry);
     this._source?.close();
     this._status = 'connecting';
     try {
-      const response = await new AjaxRequest(TYPO3.settings.ajaxUrls.kate_demo_chat_subscribe).get();
+      let request = new AjaxRequest(TYPO3.settings.ajaxUrls.kate_demo_chat_subscribe);
+      if (retry) {
+        request = request.withQueryArguments({ skipSessionUpdate: 1 });
+      }
+      const response = await request.get();
       const data = await response.resolve();
       this._user = data.user;
       this._error = '';
       const source = new EventSource(data.hub, { withCredentials: true });
       source.onopen = () => {
         this._status = 'live';
+        this._retries = 0;
       };
       source.onmessage = (event) => this._receive(JSON.parse(event.data));
       source.onerror = () => {
@@ -288,7 +299,9 @@ export class DemoChat extends LitElement {
     this._status = 'offline';
     this._source?.close();
     clearTimeout(this._retry);
-    this._retry = setTimeout(() => this._connect(), RETRY_MS);
+    const delay = Math.min(RETRY_MS * 2 ** (this._retries ?? 0), RETRY_MAX_MS);
+    this._retries = (this._retries ?? 0) + 1;
+    this._retry = setTimeout(() => this._connect(true), delay);
   }
 
   _receive(message) {

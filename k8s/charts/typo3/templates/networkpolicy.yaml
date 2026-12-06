@@ -1,5 +1,8 @@
 {{- if .Values.networkPolicy.enabled }}
-# Default deny for all TYPO3 pods, then allow exactly what is needed.
+# Default deny for all TYPO3 pods, then allow exactly what is needed. Not the
+# Mercure hub and imgproxy: they are no TYPO3 and have their own policies
+# below (policies add up, so this one would give them the database, Valkey
+# and the internet too).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -11,6 +14,10 @@ spec:
     matchLabels:
       app.kubernetes.io/name: {{ include "typo3.name" . }}
       app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: NotIn
+        values: ["mercure", "imgproxy"]
   policyTypes:
     - Ingress
     - Egress
@@ -118,7 +125,7 @@ spec:
 {{- end }}
 {{- if and .Values.networkPolicy.enabled .Values.mercure.enabled }}
 ---
-# Adds to the policy above: the gateway and the TYPO3 pods may reach the hub
+# The hub: the gateway and the TYPO3 pods may reach it, it connects to nothing
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -132,6 +139,8 @@ spec:
       {{- include "typo3.selectorLabels" (dict "ctx" . "component" "mercure") | nindent 6 }}
   policyTypes:
     - Ingress
+    - Egress
+  egress: []
   ingress:
     - from:
         - namespaceSelector:
@@ -147,8 +156,8 @@ spec:
 {{- end }}
 {{- if and .Values.networkPolicy.enabled .Values.imgproxy.enabled }}
 ---
-# Adds to the policy above: only the TYPO3 pods may use imgproxy, and imgproxy
-# may fetch originals from the site (imgproxy.sourceEgress)
+# imgproxy: only the TYPO3 pods may use it, and it may fetch originals from
+# the site (imgproxy.sourceEgress), nothing else
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

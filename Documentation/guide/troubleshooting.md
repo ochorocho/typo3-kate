@@ -114,7 +114,7 @@ helm -n typo3 uninstall typo3
 
 ```sh
 kubectl -n typo3 get pods
-curl --cacert ../kate-infrastructure/cluster-ca.crt https://<node-ip>/_health/ready          # {"status":"ok","checks":{"database":true,"valkey":true}}
+curl --cacert ../kate-infrastructure/cluster-ca.crt https://<node-ip>/_health/ready          # {"status":"ok","checks":{"database":true,"valkey":true,"valkeyCache":true}}
 ./kate logs kate frontend --tail 50
 ```
 

@@ -1,0 +1,70 @@
+# Who may connect to the site's data services: its own namespace, nobody
+# else in the cluster (other sites, the shared services). Until now only their
+# passwords stood in the way. Ingress only: what the TYPO3 pods may reach is
+# the chart's NetworkPolicy.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: typo3-mariadb
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: typo3-mariadb
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+        # mariadb-operator creates the database, user and grant over SQL
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: mariadb-system
+      ports:
+        - protocol: TCP
+          port: 3306
+---
+# Both Valkeys: sessions/locks and the cache
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: typo3-valkey
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 6379
+---
+# Garage: S3 for TYPO3, the web endpoint for the gateway (k3s' Traefik serves
+# https://<site>/media/ from it). The admin port (garage.ui) is reached
+# through ./kate garage, a port-forward, which no NetworkPolicy applies to.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: garage
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: garage
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 3900
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: TCP
+          port: 3902

@@ -1,5 +1,5 @@
 # From bmack/typo3-k8s-starter examples/mariadb/01-mariadb.yaml (MIT).
-# typo3-kate: one replica, 1 GiB, local-path storage, no metrics.
+# typo3-kate: one replica, 5 GiB, local-path storage, no metrics.
 # Secret typo3-mariadb (root-password, typo3-password) is created by ./kate deploy.
 ---
 apiVersion: k8s.mariadb.com/v1alpha1
@@ -42,7 +42,8 @@ spec:
     # require_secure_transport=ON
 
 ---
-# One database + one least-privilege user per TYPO3 project
+# One database + one least-privilege user per TYPO3 project. cleanupPolicy
+# Skip: deleting one of these objects never drops the database or the user.
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: Database
 metadata:
@@ -52,6 +53,7 @@ spec:
     name: typo3-mariadb
   characterSet: utf8mb4
   collate: utf8mb4_unicode_ci
+  cleanupPolicy: Skip
 ---
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: User
@@ -65,6 +67,7 @@ spec:
     key: typo3-password
   maxUserConnections: 100
   host: "%"
+  cleanupPolicy: Skip
 ---
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: Grant
@@ -90,3 +93,4 @@ spec:
   table: "*"
   username: typo3
   host: "%"
+  cleanupPolicy: Skip

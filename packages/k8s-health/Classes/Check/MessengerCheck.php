@@ -22,6 +22,8 @@ final readonly class MessengerCheck
     public const int QUEUE_WARNING_AGE = 300;
     public const int QUEUE_ERROR_AGE = 1800;
     private const string QUEUE_TABLE = 'sys_messenger_messages';
+    /** queue_name of core's failure transport (cms-core Configuration/Services.yaml) */
+    private const string FAILED_QUEUE = 'failed';
 
     public function __construct(
         private WorkerRegistry $registry,
@@ -82,6 +84,8 @@ final readonly class MessengerCheck
                 ->selectLiteral('COUNT(*) AS waiting', 'MIN(available_at) AS oldest')
                 ->from(self::QUEUE_TABLE)
                 ->where(
+                    // not what the failure transport parked: nobody consumes that queue
+                    $queryBuilder->expr()->neq('queue_name', $queryBuilder->createNamedParameter(self::FAILED_QUEUE)),
                     $queryBuilder->expr()->isNull('delivered_at'),
                     $queryBuilder->expr()->lte('available_at', $queryBuilder->createNamedParameter($nowUtc->format('Y-m-d H:i:s')))
                 )

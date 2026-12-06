@@ -5,7 +5,8 @@
 #   :<php>-imgproxy  no image tools  (e.g. :8.5-imgproxy, :8.5-imgproxy-20261127)
 # Each architecture builds on its own runner (arm64 natively: compiling the
 # PHP extensions under emulation takes far too long), then one manifest list
-# per tag joins them.
+# per tag joins them. The tags only move after the new image passed the
+# checks of the test job: every site's next build starts FROM them.
 name: base-image
 
 on:
@@ -42,16 +43,16 @@ jobs:
           - { arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.platform.runner }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push by digest
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/base.Dockerfile
@@ -68,27 +69,89 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: mkdir -p /tmp/digests && touch "/tmp/digests/${DIGEST#sha256:}"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # "--" before the architecture: digest-8.5--* must not match digest-8.5-imgproxy--*
           name: digest-${{ matrix.php }}${{ matrix.variant.suffix }}--${{ matrix.platform.arch }}
           path: /tmp/digests/*
           retention-days: 1
 
-  publish:
+  # What was just built (amd64), before any tag points at it: PHP's
+  # extensions, the image tools, and the kate site on it answering its health
+  # check where the site uses this PHP version and variant.
+  test:
     needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tag: "8.5", php: "8.5", suffix: "", tools: imagemagick, imgproxy: "false" }
+          - { tag: "8.5-imgproxy", php: "8.5", suffix: "-imgproxy", tools: none, imgproxy: "true" }
+          - { tag: "8.4", php: "8.4", suffix: "", tools: imagemagick, imgproxy: "false" }
+          - { tag: "8.4-imgproxy", php: "8.4", suffix: "-imgproxy", tools: none, imgproxy: "true" }
+    env:
+      BASE: typo3-kate-base:${{ matrix.tag }}
+      TOOLS: ${{ matrix.tools }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digest-${{ matrix.tag }}--amd64
+          path: /tmp/digests
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the new image
+        run: |
+          digest="$(ls /tmp/digests)"
+          docker pull "${IMAGE}@sha256:${digest}"
+          docker tag "${IMAGE}@sha256:${digest}" "${BASE}"
+      - name: Image tools and PHP extensions
+        run: |
+          has=$(docker run --rm --entrypoint sh "${BASE}" -c 'command -v convert >/dev/null && echo imagemagick || echo none')
+          [ "${has}" = "${TOOLS}" ] || { echo "expected ${TOOLS}, found ${has}" >&2; exit 1; }
+          docker run --rm "${BASE}" php -r '
+            $missing = array_diff(["intl", "gd", "mysqli", "pdo_mysql", "zip", "exif", "Zend OPcache", "redis"], get_loaded_extensions());
+            if ($missing !== []) { fwrite(STDERR, "missing: " . implode(", ", $missing) . "\n"); exit(1); }
+            echo "PHP ", PHP_VERSION, ": all extensions\n";
+          '
+      - name: The kate site on it answers on /_health/live
+        env:
+          PHP: ${{ matrix.php }}
+          SUFFIX: ${{ matrix.suffix }}
+          IMGPROXY: ${{ matrix.imgproxy }}
+        run: |
+          [ "$(yq -r '.php // "8.5"' projects/kate/kate.yaml)" = "${PHP}" ] \
+            && [ "$(yq -r '.imgproxy.enabled // false' projects/kate/kate.yaml)" = "${IMGPROXY}" ] \
+            || { echo "the kate site uses another PHP version or variant: not built"; exit 0; }
+          # the plain docker builder, which finds the base among the local images
+          DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile --build-arg PROJECT=kate --build-arg BASE_IMAGE=typo3-kate-base \
+            --build-arg PHP_VERSION="${PHP}" --build-arg BASE_VARIANT="${SUFFIX}" -t typo3-kate:ci .
+          docker run -d --name typo3 -p 8080:8080 -e TYPO3_ENCRYPTION_KEY=ci-only typo3-kate:ci
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:8080/_health/live && exit 0
+            sleep 2
+          done
+          docker logs typo3
+          exit 1
+
+  publish:
+    needs: [build, test]
     runs-on: ubuntu-24.04
     strategy:
       matrix:
         tag: ["8.5", "8.5-imgproxy", "8.4", "8.4-imgproxy"]
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digest-${{ matrix.tag }}--*
           path: /tmp/digests
           merge-multiple: true
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

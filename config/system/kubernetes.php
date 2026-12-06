@@ -94,6 +94,7 @@ if ($valkeyHost !== null) {
             'hostname' => $valkeyCacheHost,
             'port' => $valkeyPort,
             'database' => $database,
+            'username' => $env('TYPO3_VALKEY_USER'),
             'password' => $valkeyPassword,
             'defaultLifetime' => 86400,
             'compression' => true,
