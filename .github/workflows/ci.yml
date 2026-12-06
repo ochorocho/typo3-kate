@@ -95,7 +95,7 @@ jobs:
           echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  ${archive}" | sha256sum -c -
           tar xzf "${archive}" kubeconform
           # k8s/platform/mariadb.yaml and k8s/services/ only have mariadb-operator CRDs, which kubeconform skips
-          ./kubeconform -strict -summary -ignore-missing-schemas rendered-*.yaml k8s/platform/ k8s/services/
+          ./kubeconform -strict -summary -ignore-missing-schemas rendered-*.yaml k8s/platform/ k8s/services/ k8s/organisations/
 
   image:
     # The runtime base for every PHP version, and on it the kate site's image,

@@ -1,0 +1,104 @@
+# Organisations
+
+An organisation is a group of sites that belong together and the services they share. Its Solr and Keycloak are for its own sites; no site of another organisation reaches them, and its deploy credentials reach nothing outside it.
+
+```text
+organisation acme
+├── apps       acme-shop, acme-blog     each in its own namespace, with its own database, Valkey and Garage
+└── services   Solr, Keycloak           in the namespace org-acme, for acme's apps only
+```
+
+Use one organisation per owner: a company, a customer, a team. Sites inside one organisation trust each other, see [Shared services](./services#admin-ui).
+
+## Put a site into an organisation
+
+```yaml
+# projects/shop/kate.yaml
+organisation: acme
+```
+
+That is all a site needs. A site without `organisation:` is in the organisation `default`, whose services live in the namespace `kate-services`, so a cluster without organisations works as before.
+
+`./kate deploy` labels the site's namespace with its organisation (`typo3-kate/organisation=acme`). The organisation's services get the namespace `org-acme`; no site can use a namespace that starts with `org-`.
+
+The settings of an organisation's services are in `kate-global.yaml`:
+
+```yaml
+# kate-global.yaml
+organisations:
+  acme:
+    solr:
+      version: "10.0"
+    keycloak:
+      domain: auth.acme.example     # every organisation's Keycloak needs its own domain
+      environment: production
+```
+
+For `default` they stay at the top level (`solr:`, `keycloak:`), as described in [Shared services](./services#switch-on-and-off).
+
+```sh
+./kate status                       # every site with its organisation
+./kate services                     # every organisation's services, their sites, cores and realms
+./kate services --org acme up --solr
+./kate solr --org acme              # that Solr's admin UI
+./kate password --keycloak --org acme
+```
+
+Without `--org` these commands use the only organisation there is, or ask which one.
+
+### Move a site
+
+Change `organisation:` and deploy. That only works while the site has no Solr cores and no Keycloak realms in its old organisation: they would stay behind. Switch both off for the site and remove it (`./kate remove`), or keep the organisation.
+
+Core and realm names are unique within an organisation, so `acme` and another organisation can both have a core `core_en`.
+
+### What it costs
+
+Each organisation that uses both services runs its own Solr, Keycloak and Keycloak database: about 1.8 GiB of memory requests. A service only starts when a site of the organisation switches it on.
+
+## Deploy credentials for one organisation
+
+By default every pipeline deploys with the cluster admin's kubeconfig and could read any site's Secrets. An organisation's own kubeconfig works in that organisation's namespaces and nowhere else:
+
+```sh
+./kate org kubeconfig acme > kubeconfig-acme     # as the cluster admin
+chmod 600 kubeconfig-acme
+```
+
+Give the file to the organisation's pipelines as `KUBECONFIG` ([Deploy from GitLab CI](./gitlab-ci)). `./kate` then deploys, removes and inspects that organisation's sites as usual. To replace the token, e.g. after it leaked, run `./kate org kubeconfig acme --rotate`: the old file stops working.
+
+The command creates what the credentials need, once for the cluster and once for the organisation (`k8s/organisations/deployer.yaml`):
+
+- a ServiceAccount `deployer` in the organisation's services namespace, with a token
+- inside a namespace it can do everything `./kate` needs, but only through a binding it creates for itself there
+- two admission policies limit its cluster-wide rights: it creates, changes and deletes only namespaces labelled with its organisation, and binds only itself, only in those
+
+What such credentials can't do:
+
+| Blocked | Because |
+|---|---|
+| read Secrets, exec into pods or change anything in another organisation's namespaces | no binding there, and none can be created |
+| take over another organisation's namespace by relabelling it | the admission policy checks the label before and after |
+| run a privileged pod | every namespace of an organisation enforces the `baseline` pod security level |
+| create a services namespace (`org-…`) | they hold the deployers' tokens; the cluster admin creates them |
+
+### What stays with the cluster admin
+
+With an organisation's credentials, `./kate` leaves to the admin what reaches beyond the organisation, and says so instead of failing halfway:
+
+| Task | With an organisation's credentials |
+|---|---|
+| an existing site joins the organisation | the admin deploys it once with `organisation:` set; after that the organisation's credentials can |
+| the wildcard certificate (`acme.wildcard`) | must exist already; the site only gets its permission to use it |
+| the in-cluster DNS rule of a site with imgproxy | the admin deploys that site once |
+| `./kate remove --delete-volumes` | refused; the NFS volumes stay as `Released`, and the admin deletes them |
+| `./kate dns`, `./kate org` | admin only |
+
+### Limits
+
+The credentials separate the organisations' namespaces and data. They don't cover everything:
+
+- **Host names.** An organisation can request a certificate and a route for a host name that belongs to another. `./kate deploy` refuses a domain that is taken, but someone using `kubectl` directly with the credentials is not stopped.
+- **What everyone can read.** The names of all namespaces with their site and domain, the nodes, and the list of volumes.
+- **The wildcard certificate's permissions.** An organisation can create and delete any site's permission to use it, not only its own.
+- **The registry.** It has no login, so every organisation can pull every site's image.

@@ -28,7 +28,7 @@ Set them under **Settings → CI/CD → Variables**. Mark the secret ones *Maske
 
 | Variable | Type | Value |
 |---|---|---|
-| `KUBECONFIG` | File | `kubeconfig` from `tofu apply` in kate-infrastructure |
+| `KUBECONFIG` | File | `kubeconfig` from `tofu apply` in kate-infrastructure (the cluster admin's), or better the one of the site's organisation, which reaches only that organisation's namespaces: `./kate org kubeconfig <organisation>`, see [Organisations](./organisations#deploy-credentials-for-one-organisation) |
 | `REGISTRY` | Variable | `<master-ip>:30500`, the cluster registry (`tofu output -raw registry`). When it is set, the job doesn't need tofu or kate-infrastructure |
 | `KATE_CONFIG` | File | optional: `kate-global.yaml` with the DNS provider tokens. Needed for a site with its own certificate. Without it, a site under the cluster's wildcard certificate uses that one. Any path works, e.g. `ci/kate-global.yaml` for a file in the repository without secrets |
 | `COMPOSER_AUTH` | Variable (masked) | optional: logins for private Composer repositories, the content of an `auth.json` (e.g. `{"http-basic":{"example.com":{"username":"…","password":"…"}}}`). The image build gets it as a BuildKit secret, so it is in no image layer |

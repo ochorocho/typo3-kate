@@ -28,6 +28,7 @@ export default withMermaid(defineConfig({
           { text: 'Dashboard & kubectl', link: '/guide/dashboard' },
           { text: 'TYPO3 on the cluster', link: '/guide/typo3' },
           { text: 'Shared services: Solr & Keycloak', link: '/guide/services' },
+          { text: 'Organisations', link: '/guide/organisations' },
           { text: "Public domain & Let's Encrypt", link: '/guide/public-access' },
           { text: 'Day-to-day operations', link: '/guide/operations' },
           { text: 'Deploy from GitLab CI', link: '/guide/gitlab-ci' },

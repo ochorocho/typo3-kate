@@ -1,6 +1,6 @@
 # Shared services: Solr & Keycloak
 
-The cluster runs one of each for all sites, in the namespace `kate-services`:
+The cluster runs one of each for all sites of an [organisation](./organisations). Without organisations that is every site, in the namespace `kate-services`; this page describes that case, and every other organisation has the same in its own namespace `org-<name>`:
 
 - [**Solr**](#solr) for search with EXT:solr
 - [**Keycloak**](#keycloak) as an identity provider for single sign-on
@@ -90,9 +90,9 @@ To drop the data for good: `kubectl delete namespace kate-services`. The next si
 
    `./kate deploy` checks the file before it builds anything: relative paths, names of letters, digits, `_` and `-`, no core twice.
 
-### Core names are the cluster's
+### Core names are the organisation's
 
-All sites share one Solr, so a core name exists only once. The first site that creates a core owns it; another site with the same core name stops at `./kate deploy` before anything changes. Give each site's cores their own names, e.g. with the site as a prefix: `shop_en`, `blog_en` instead of `core_en`. Use the same names in DDEV, so the site configuration fits both.
+All sites of an organisation share one Solr, so a core name exists only once in it. The first site that creates a core owns it; another site with the same core name stops at `./kate deploy` before anything changes. Give each site's cores their own names, e.g. with the site as a prefix: `shop_en`, `blog_en` instead of `core_en`. Use the same names in DDEV, so the site configuration fits both.
 
 ### Solr version
 
@@ -170,7 +170,7 @@ Also add the site set and the scheduler tasks EXT:solr needs, as its [documentat
 
 Solr has no login, so it isn't exposed: a NetworkPolicy lets only the sites' TYPO3 pods reach it, and Solr itself may connect to nothing.
 
-**The sites on one Solr have to trust each other.** Every site's TYPO3 can read, change and delete the other sites' cores, and the library in `typo3lib` is code that runs inside Solr for all of them. Core names and configsets being a site's own keeps sites from getting in each other's way by accident; it doesn't keep them apart. Sites of different owners that must not see each other's data need clusters of their own. `./kate solr` opens the admin UI through a port-forward for as long as it runs:
+**The sites on one Solr have to trust each other.** Every site's TYPO3 can read, change and delete the other sites' cores, and the library in `typo3lib` is code that runs inside Solr for all of them. Core names and configsets being a site's own keeps sites from getting in each other's way by accident; it doesn't keep them apart. Sites of different owners that must not see each other's data belong in different [organisations](./organisations): each has its own Solr, which only its own sites reach. `./kate solr` opens the admin UI through a port-forward for as long as it runs:
 
 ```sh
 ./kate solr                                   # http://127.0.0.1:38983/solr/
@@ -185,7 +185,7 @@ Solr has no login, so it isn't exposed: a NetworkPolicy lets only the sites' TYP
 - **Its own domain**, `keycloak.domain` in `kate-global.yaml`, with a DNS record like a site's. Keycloak gets a Gateway and a Let's Encrypt certificate for it in `kate-services` (`keycloak.environment`, `keycloak.provider`), or uses the wildcard certificate if the domain is one level below `acme.wildcard.domain`. No site can use that domain.
 - **Optionally, realm files**: `*.json` exports in `.ddev/keycloak/import/` (another path: `keycloak.import`), where b13/ddev-keycloak's `ddev kcctl export` writes them. Each must be valid JSON with a realm name (`"realm"`), not `master`.
 
-### Realm names are the cluster's
+### Realm names are the organisation's
 
 Each site has its own realms; there is no single sign-on across sites. A realm belongs to the site that created it, from a realm file or as its `keycloak.realm`. Another site with the same realm name stops at `./kate deploy` before anything changes.
 

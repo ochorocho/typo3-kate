@@ -47,6 +47,7 @@ cp kate-global.example.yaml kate-global.yaml && chmod 600 kate-global.yaml   # i
 | `keycloak.domain` | none | `./kate deploy`, `services` | the [shared Keycloak](../guide/services#keycloak)'s own domain, e.g. `auth.example.com`. Needed once a site uses Keycloak. It gets a certificate like a site, or uses the wildcard one if the domain is one level below `acme.wildcard.domain` |
 | `keycloak.environment` | `staging` | `./kate deploy`, `services` | `staging` or `production` for Keycloak's own certificate |
 | `keycloak.provider` | `acme.defaultProvider` | `./kate deploy`, `services` | the DNS provider that proves Keycloak's domain |
+| `organisations.<name>` | none | `./kate deploy`, `services` | the same `solr:` and `keycloak:` settings for the services of another [organisation](../guide/organisations); the four rows above are those of `default` |
 | `infrastructure` | `../kate-infrastructure` | `./kate` | path to the kate-infrastructure checkout, relative to the typo3-kate root. `KATE_INFRA` wins |
 | `helm` | `{}` | `./kate deploy` | Helm values for every site, see [order of the Helm values](#order-of-the-helm-values) |
 
@@ -115,13 +116,14 @@ This applies to every `./kate` command that reads the site (`deploy`, `status`, 
 | `domain` | none | public hostname. The site gets its own Gateway and certificate, or uses the wildcard one if the domain is one level below `acme.wildcard.domain`. Without a domain the site answers on the node IPs |
 | `acme.environment` | `staging` | `staging` or `production` for the site's own certificate. Ignored for a site under the wildcard |
 | `acme.provider` | `acme.defaultProvider` | the DNS provider (a name from `acme.providers` in `kate-global.yaml`) that proves the site's domain. Ignored for a site under the wildcard, which uses `acme.wildcard.provider` |
-| `namespace` | the folder name | Kubernetes namespace: the site's own. Not one of the cluster's (`kube-*`, `default`, `kate-services`, `gateway-system`, `cert-manager`, …), and `./kate deploy` refuses a namespace that exists already without being a site's. `projects/kate` keeps `typo3` from before `projects/` existed |
+| `organisation` | `default` | the [organisation](../guide/organisations) the site belongs to: its Solr and Keycloak are for its sites only. A deployed site can only move while it has no cores or realms in the old one |
+| `namespace` | the folder name | Kubernetes namespace: the site's own. Not `org-*` either. Not one of the cluster's (`kube-*`, `default`, `kate-services`, `gateway-system`, `cert-manager`, …), and `./kate deploy` refuses a namespace that exists already without being a site's. `projects/kate` keeps `typo3` from before `projects/` existed |
 | `nodeIPs` | `false` | also answer on `https://<node-ip>/` with the cluster CA. One site only; always `true` without a domain |
 | `imgproxy.enabled` | `false` | process images with [imgproxy](../guide/typo3#images-imagemagick-or-imgproxy) instead of ImageMagick. Needs a `domain` and `ochorocho/kate-imgproxy` in the site's `composer.json` |
 | `solr.enabled` | `false` | use the [shared Solr](../guide/services#solr). Needs the cores file and EXT:solr in the image. Its version is `solr.version` in `kate-global.yaml` |
-| `solr.config` | `.ddev/typo3-solr/config.yaml` | the cores file (format of ddev-typo3-solr), relative to the site. Core names are unique in the cluster |
+| `solr.config` | `.ddev/typo3-solr/config.yaml` | the cores file (format of ddev-typo3-solr), relative to the site. Core names are unique in the site's organisation |
 | `keycloak.enabled` | `false` | use the [shared Keycloak](../guide/services#keycloak) on `keycloak.domain` of `kate-global.yaml` |
-| `keycloak.import` | `.ddev/keycloak/import` | folder with realm exports (`*.json`), relative to the site. Each realm is created once; realm names are unique in the cluster |
+| `keycloak.import` | `.ddev/keycloak/import` | folder with realm exports (`*.json`), relative to the site. Each realm is created once; realm names are unique in the site's organisation |
 | `keycloak.realm` | none | the realm TYPO3 logs in with: sets `KEYCLOAK_REALM` and `KEYCLOAK_ISSUER` |
 | `garage.ui` | `false` | Garage's [web admin](../guide/typo3#garage-ui) and admin API (port 3903), opened with `./kate garage <site>`. With `false`, Garage doesn't listen on the admin port at all; switching restarts Garage |
 | `php` | `8.5` | PHP version: `8.5` or `8.4`, the versions with a prebuilt base image. The site's composer packages must allow it (TYPO3 v15 needs 8.5) |

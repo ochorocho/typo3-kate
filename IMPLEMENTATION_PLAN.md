@@ -51,7 +51,7 @@ Design:
 **Goal**: services guide rewritten around organisations, settings reference, GitLab CI guide with the per-organisation kubeconfig; CI renders two organisations.
 **Success Criteria**: docs build; ci green.
 **Tests**: vitepress build; ci.yml.
-**Status**: Not Started
+**Status**: Complete
 
 Later, each on its own: a realm shared by an organisation's apps (single
 sign-on), ResourceQuota per organisation, a registry that separates
