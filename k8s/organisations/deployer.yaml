@@ -149,6 +149,12 @@ spec:
         && 'pod-security.kubernetes.io/enforce' in object.metadata.labels
         && object.metadata.labels['pod-security.kubernetes.io/enforce'] in ['baseline', 'restricted'])
       message: "an organisation's namespace needs pod-security.kubernetes.io/enforce: baseline or restricted"
+    # Headlamp groups namespaces into projects by this label: not into another organisation's
+    - expression: >-
+        object == null || !has(object.metadata.labels)
+        || !('headlamp.dev/project-id' in object.metadata.labels)
+        || object.metadata.labels['headlamp.dev/project-id'] == variables.organisation
+      message: "headlamp.dev/project-id must be this deployer's organisation"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

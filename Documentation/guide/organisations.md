@@ -21,6 +21,23 @@ That is all a site needs; `./kate new` asks for it (or `--org acme`). A site wit
 
 `./kate deploy` labels the site's namespace with its organisation (`typo3-kate/organisation=acme`). The organisation's services get the namespace `org-acme`; no site can use a namespace that starts with `org-`.
 
+## See which namespaces belong together
+
+Kubernetes has no idea of an organisation: it is that label on several namespaces. `./kate org` lists them:
+
+```text
+Organisation  Namespace        Holds                                       Labels
+acme          org-acme         services: keycloak 1/1, solr 1/1, …         ok
+acme          acme-shop        site shop                                   ok
+acme          -                site blog, not deployed                     -
+default       kate-services    services: none yet                          -
+default       old-site         site old-site                               no organisation label: ./kate deploy old-site
+```
+
+A site whose namespace has no organisation label can't reach its organisation's services yet: deploy it once.
+
+In [Headlamp](./dashboard#headlamp) each organisation is a **project** (Projects in the sidebar): its namespaces carry `headlamp.dev/project-id=<organisation>` too, so the project shows the organisation's sites and services together, with its own map. Namespaces deployed before that label existed get it with their next deploy, or at once from `./kate org`, which offers to add it.
+
 The settings of an organisation's services are in `kate-global.yaml`:
 
 ```yaml
@@ -80,6 +97,7 @@ What such credentials can't do:
 |---|---|
 | read Secrets, exec into pods or change anything in another organisation's namespaces | no binding there, and none can be created |
 | take over another organisation's namespace by relabelling it | the admission policy checks the label before and after |
+| put its namespace into another organisation's Headlamp project | the admission policy allows only its own organisation in `headlamp.dev/project-id` |
 | run a privileged pod | every namespace of an organisation enforces the `baseline` pod security level |
 | create a services namespace (`org-…`) | they hold the deployers' tokens; the cluster admin creates them |
 
@@ -93,7 +111,7 @@ With an organisation's credentials, `./kate` leaves to the admin what reaches be
 | the wildcard certificate (`acme.wildcard`) | must exist already; the site only gets its permission to use it |
 | the in-cluster DNS rule of a site with imgproxy | the admin deploys that site once |
 | `./kate remove --delete-volumes` | refused; the NFS volumes stay as `Released`, and the admin deletes them |
-| `./kate dns`, `./kate org` | admin only |
+| `./kate dns`, `./kate org kubeconfig` | admin only (`./kate org` lists the organisation's own namespaces) |
 
 ### Limits
 

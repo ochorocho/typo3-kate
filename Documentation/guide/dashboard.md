@@ -24,6 +24,10 @@ $(tofu output -raw dashboard_token_command)
 
 The token belongs to the ServiceAccount `dashboard-admin` in the `headlamp` namespace, which is bound to `cluster-admin`. It doesn't expire. Anyone with the token has full control of the cluster, so don't share it.
 
+### Organisations as projects
+
+Under **Projects** Headlamp shows one project per organisation: the namespaces of its sites and of its services (`org-<name>`, or `kate-services` for `default`), with a map of just those. The project comes from the label `headlamp.dev/project-id`, which `./kate deploy` and `./kate services up` set. `./kate org` lists the same in the terminal, see [Organisations](./organisations#see-which-namespaces-belong-together).
+
 ## kubectl
 
 `tofu apply` writes `kubeconfig` into the kate-infrastructure checkout. It points at the master's IP:

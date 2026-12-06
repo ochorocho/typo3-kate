@@ -18,6 +18,7 @@
 #   ./kate services [--org <org>] [up [--solr] [--keycloak] | off solr|keycloak | logs <service>]
 #              the Solr and Keycloak of an organisation, shared by its sites
 #   ./kate solr [--org <org>] [--address <ip>] [--port <n>]  that Solr's admin UI
+#   ./kate org [list]                          each organisation with its namespaces
 #   ./kate org kubeconfig [<org>] [--rotate] [--output <file>]  deploy credentials of one organisation
 #   ./kate logs [<site>] [<component>] [-f] [--since 1h] [--tail 100]
 #   ./kate certificates                        the saved certificate copies
@@ -115,6 +116,8 @@ valid_namespace() { valid_name "$1" && [[ "$1" != kube-* && "$1" != org-* ]] && 
 # Its namespaces carry the label typo3-kate/organisation=<name>: each site's
 # own and the one for its services, org-<name>. Sites that name none are in
 # "default", whose services are in kate-services.
+# Headlamp shows the namespaces with the same headlamp.dev/project-id as one
+# project: each organisation is one there, with its sites and its services.
 # organisation_set <name>: ORGANISATION and SERVICES_NAMESPACE
 ORGANISATION=default
 SERVICES_NAMESPACE=kate-services
@@ -448,7 +451,7 @@ YAML
 services_namespace_ensure() {
   kubectl get namespace "${SERVICES_NAMESPACE}" >/dev/null 2>&1 && return 0
   kubectl create namespace "${SERVICES_NAMESPACE}" --dry-run=client -o json \
-    | jq --arg o "${ORGANISATION}" '.metadata.labels = {"typo3-kate/organisation": $o, "pod-security.kubernetes.io/enforce": "baseline"}
+    | jq --arg o "${ORGANISATION}" '.metadata.labels = {"typo3-kate/organisation": $o, "headlamp.dev/project-id": $o, "pod-security.kubernetes.io/enforce": "baseline"}
         | .metadata.annotations = {"typo3-kate/organisation": $o}' \
     | kubectl create -f - >/dev/null
 }
@@ -809,6 +812,7 @@ cmd_deploy() {
     | jq --arg p "${PROJECT}" --arg d "${DOMAIN}" --arg o "${ORGANISATION}" '
         .metadata.annotations = {"typo3-kate/project": $p, "typo3-kate/domain": $d, "typo3-kate/organisation": $o}
         | .metadata.labels["typo3-kate/site"] = "true" | .metadata.labels["typo3-kate/organisation"] = $o
+        | .metadata.labels["headlamp.dev/project-id"] = $o
         | .metadata.labels["pod-security.kubernetes.io/enforce"] = "baseline"' \
     | kubectl apply -f - >/dev/null
   deployer_bind "${NAMESPACE}" || fail "these credentials can't work in namespace ${NAMESPACE}"
@@ -1232,6 +1236,7 @@ services_up() {
   # The namespace is the organisation's, like its sites'
   kubectl create namespace "${SERVICES_NAMESPACE}" --dry-run=client -o json \
     | jq --arg o "${ORGANISATION}" --arg d "${KEYCLOAK_DOMAIN}" '.metadata.labels["typo3-kate/organisation"] = $o
+        | .metadata.labels["headlamp.dev/project-id"] = $o
         | .metadata.labels["pod-security.kubernetes.io/enforce"] = "baseline"
         | .metadata.annotations = {"typo3-kate/organisation": $o, "typo3-kate/keycloak-domain": $d}' \
     | kubectl apply -f - >/dev/null
@@ -2557,18 +2562,112 @@ cmd_services() {
 }
 
 # --- org: deploy credentials of an organisation ---------------------------------------
-# ./kate org kubeconfig <organisation> [--rotate]: as the cluster admin, the
-# kubeconfig of the organisation's deployer, on stdout. Creates what it needs
-# first: the roles and admission policies (k8s/organisations/), the services
-# namespace, the ServiceAccount "deployer" there with a token, its bindings.
-# --rotate replaces the token: the kubeconfig from before stops working.
+# ./kate org [list]: each organisation with its namespaces
+# ./kate org kubeconfig: deploy credentials of one organisation (org_kubeconfig)
 cmd_org() {
-  local usage="Usage: ./kate org kubeconfig [<organisation>] [--rotate] [--output <file>]"
-  # the only subcommand: a terminal may leave it out
-  if [ "${1:-}" = kubeconfig ]; then shift
-  elif [ $# -eq 0 ] && interactive; then :
-  else fail "${usage}"
+  local usage="Usage: ./kate org [list] | ./kate org kubeconfig [<organisation>] [--rotate] [--output <file>]"
+  local action="${1:-}"
+  [ $# -eq 0 ] || shift
+  if [ -z "${action}" ] && [ "${MENU}" = true ]; then
+    action="$(gum choose --header "Organisations: what?" list kubeconfig)"
   fi
+  case "${action:-list}" in
+    list) [ $# -eq 0 ] || fail "${usage}"; org_list ;;
+    kubeconfig) org_kubeconfig "${usage}" "$@" ;;
+    *) fail "${usage}" ;;
+  esac
+}
+
+# org_namespace_json: the cluster's namespaces that belong to an organisation,
+# as a JSON array of {name, org, site, orgLabel, project}. Its organisation is
+# the annotation; a site's namespace from before organisations is "default".
+org_namespace_json() {
+  kubectl get namespaces -o json | jq -c '[.items[] | .metadata as $m
+    | ($m.annotations // {}) as $a | ($m.labels // {}) as $l
+    | ($a["typo3-kate/organisation"] // $l["typo3-kate/organisation"]
+        // (if $a["typo3-kate/project"] or $m.name == "kate-services" then "default"
+            elif ($m.name | startswith("org-")) then $m.name[4:] else null end)) as $o
+    | select($o != null)
+    | {name: $m.name, org: $o, site: $a["typo3-kate/project"],
+       orgLabel: $l["typo3-kate/organisation"], project: $l["headlamp.dev/project-id"]}]'
+}
+
+# org_list: each organisation, its services namespace with what runs there,
+# and its sites' namespaces (the sites in projects/ not deployed yet too).
+# Marks a namespace without its organisation's labels and offers to put the
+# Headlamp label right (the organisation label comes with ./kate deploy).
+org_list() {
+  need kubectl jq yq
+  connect
+  local namespaces orgs o rows=() fix=() ns site org_label project what labels file name
+  namespaces="$(org_namespace_json)"
+  if [ -n "${DEPLOYER_ORG}" ]; then
+    orgs="${DEPLOYER_ORG}"
+  else
+    orgs="$({ organisations_local; jq -r '.[].org' <<<"${namespaces}"; } | sort -u)"
+  fi
+  # rows for gum table split at tabs; the jq rows at \x1f, which read keeps
+  # when empty (it merges neighbouring tabs)
+  local tab=$'\t' us=$'\x1f'
+  for o in ${orgs:-default}; do
+    organisation_set "${o}"
+    # the services namespace first, then the sites'
+    while IFS="${us}" read -r ns site org_label project; do
+      [ -n "${ns}" ] || continue
+      if [ -z "${site}" ]; then
+        what="services: $(kubectl -n "${ns}" get deployments,statefulsets -o json 2>/dev/null \
+          | jq -r '[.items[] | "\(.metadata.name) \(.status.readyReplicas // 0)/\(.spec.replicas // 0)"] | join(", ") | if . == "" then "none running" else . end' \
+          || echo "?")"
+      else
+        what="site ${site}"
+      fi
+      labels=ok
+      if [ "${org_label}" != "${o}" ]; then
+        labels="no organisation label: $([ -n "${site}" ] && echo "./kate deploy ${site}" || echo "./kate services --org ${o} up")"
+      elif [ "${project}" != "${o}" ]; then
+        labels="no Headlamp project"
+        fix+=("${ns}${tab}${o}")
+      fi
+      rows+=("${o}${tab}${ns}${tab}${what}${tab}${labels}")
+    done < <(jq -r --arg o "${o}" '
+      [.[] | select(.org == $o)] | sort_by(.site != null, .name)[]
+      | [.name, (.site // ""), (.orgLabel // ""), (.project // "")] | join("\u001f")' <<<"${namespaces}")
+    jq -e --arg s "${SERVICES_NAMESPACE}" 'any(.[]; .name == $s)' <<<"${namespaces}" >/dev/null \
+      || rows+=("${o}${tab}${SERVICES_NAMESPACE}${tab}services: none yet${tab}-")
+    for file in "${ROOT}"/projects/*/kate.yaml; do
+      [ -f "${file}" ] && [ -f "$(dirname "${file}")/composer.json" ] || continue
+      [ "$(yq -r '.organisation // "default"' "${file}" 2>/dev/null)" = "${o}" ] || continue
+      name="$(basename "$(dirname "${file}")")"
+      jq -e --arg p "${name}" 'any(.[]; .site == $p)' <<<"${namespaces}" >/dev/null \
+        || rows+=("${o}${tab}-${tab}site ${name}, not deployed${tab}-")
+    done
+  done
+  printf '%s\n' "${rows[@]}" | gum table --print --separator "${tab}" --columns "Organisation,Namespace,Holds,Labels"
+  note "Each organisation's sites reach its services only: the label typo3-kate/organisation on both namespaces."
+  note "In Headlamp each organisation is a project (Projects in the sidebar), from the label headlamp.dev/project-id."
+  [ ${#fix[@]} -gt 0 ] || return 0
+  local entry
+  if interactive && gum confirm "Put ${#fix[@]} namespace(s) into their organisation's Headlamp project (label headlamp.dev/project-id)?"; then
+    for entry in "${fix[@]}"; do
+      kubectl label namespace "${entry%%"${tab}"*}" --overwrite headlamp.dev/project-id="${entry#*"${tab}"}" >/dev/null
+    done
+    step "Labelled ${#fix[@]} namespace(s)"
+  else
+    for entry in "${fix[@]}"; do
+      note "kubectl label namespace ${entry%%"${tab}"*} headlamp.dev/project-id=${entry#*"${tab}"}"
+    done
+  fi
+}
+
+# org_kubeconfig <usage> [<organisation>] [--rotate] [--output <file>]: as the
+# cluster admin, the kubeconfig of the organisation's deployer, on stdout.
+# Creates what it needs first: the roles and admission policies
+# (k8s/organisations/), the services namespace, the ServiceAccount "deployer"
+# there with a token, its bindings.
+# --rotate replaces the token: the kubeconfig from before stops working.
+org_kubeconfig() {
+  local usage="$1"
+  shift
   local org="" rotate=false output=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -2604,7 +2703,8 @@ cmd_org() {
   services_namespace_ensure
   # also a namespace from before: the organisation's, with pod security
   kubectl label namespace "${SERVICES_NAMESPACE}" --overwrite \
-    typo3-kate/organisation="${ORGANISATION}" pod-security.kubernetes.io/enforce=baseline >/dev/null
+    typo3-kate/organisation="${ORGANISATION}" headlamp.dev/project-id="${ORGANISATION}" \
+    pod-security.kubernetes.io/enforce=baseline >/dev/null
   kubectl annotate namespace "${SERVICES_NAMESPACE}" --overwrite typo3-kate/organisation="${ORGANISATION}" >/dev/null
   [ "${rotate}" = false ] || ks delete secret deployer-token --ignore-not-found >/dev/null
   kubectl apply -f - >/dev/null <<YAML
@@ -3049,7 +3149,7 @@ _kate() {
           password) words="${sites} --copy --keycloak --org" ;;
           garage) words="${sites} --address --port --copy" ;;
           solr) words="--org --address --port" ;;
-          org) words="kubeconfig --rotate --output" ;;
+          org) words="list kubeconfig --rotate --output" ;;
           services)
             case "${COMP_WORDS[2]:-}" in
               up) words="--solr --keycloak --org" ;;
@@ -3127,7 +3227,7 @@ _kate() {
     password) compadd -a sites; compadd -- --copy --keycloak --org ;;
     garage) compadd -a sites; compadd -- --address --port --copy ;;
     solr) compadd -- --org --address --port ;;
-    org) compadd kubeconfig; compadd -- --rotate --output ;;
+    org) compadd list kubeconfig; compadd -- --rotate --output ;;
     services)
       case "${words[3]}" in
         up) compadd -- --solr --keycloak --org ;;
@@ -3193,7 +3293,7 @@ cmd_autocomplete() {
 }
 
 # --- main ------------------------------------------------------------------------------
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 
 command="${1:-}"
 [ $# -eq 0 ] || shift
