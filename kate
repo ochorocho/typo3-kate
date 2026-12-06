@@ -123,6 +123,11 @@ organisation_set() {
   ORGANISATION="$1"
   if [ "$1" = default ]; then SERVICES_NAMESPACE=kate-services; else SERVICES_NAMESPACE="org-$1"; fi
 }
+# organisation_where <setting>: where to set it, for messages
+organisation_where() {
+  if [ "${ORGANISATION}" = default ]; then echo "$1 in ./kate-global.yaml"
+  else echo "organisations.${ORGANISATION}.$1 in ./kate-global.yaml"; fi
+}
 # organisation_setting <yq path> [<default>]: a setting of ORGANISATION in
 # ./kate-global.yaml, organisations.<name><path>. For "default" also <path>
 # at the top level, where these settings were before organisations.
@@ -626,7 +631,7 @@ cmd_deploy() {
   if [ -n "${DOMAIN}" ]; then
     taken="$(kubectl get namespaces -o json | jq -r --arg d "${DOMAIN}" \
       '.items[] | select(.metadata.annotations["typo3-kate/keycloak-domain"] == $d) | .metadata.name' | head -1)"
-    [ -z "${taken}" ] || fail "${DOMAIN} is the domain of the Keycloak in ${taken} (keycloak.domain in ./kate-global.yaml)"
+    [ -z "${taken}" ] || fail "${DOMAIN} is the domain of the Keycloak in ${taken} (its keycloak.domain in ./kate-global.yaml)"
   fi
   services_owner_check
 
@@ -676,7 +681,7 @@ cmd_deploy() {
   # 2. namespace + secrets
   step "Namespace ${NAMESPACE} (site ${PROJECT})"
   # Created with its site in one step, so it is never there without an owner.
-  # The label lets its TYPO3 pods reach the shared Solr and Keycloak.
+  # The organisation's label lets its TYPO3 pods reach that organisation's Solr and Keycloak.
   kubectl create namespace "${NAMESPACE}" --dry-run=client -o json \
     | jq --arg p "${PROJECT}" --arg d "${DOMAIN}" --arg o "${ORGANISATION}" '
         .metadata.annotations = {"typo3-kate/project": $p, "typo3-kate/domain": $d, "typo3-kate/organisation": $o}
@@ -943,7 +948,8 @@ YAML
   fi
   # Solr and Keycloak on or off, whatever the site's helm: says: the deploy
   # steps around the release (cores, realms) follow kate.yaml
-  local service_args=(--set solr.enabled="${SOLR}" --set keycloak.enabled="${KEYCLOAK}")
+  local service_args=(--set solr.enabled="${SOLR}" --set keycloak.enabled="${KEYCLOAK}"
+    --set-string solr.namespace="${SERVICES_NAMESPACE}" --set-string keycloak.namespace="${SERVICES_NAMESPACE}")
   [ "${KEYCLOAK}" = false ] || service_args+=(--set-string keycloak.publicUrl="https://${KEYCLOAK_DOMAIN}")
   [ -z "${KEYCLOAK_REALM}" ] || service_args+=(--set-string keycloak.realm="${KEYCLOAK_REALM}")
   helm_values() { if [ -f "$1" ]; then yq '.helm // {}' "$1"; else echo "{}"; fi; }
@@ -1004,8 +1010,10 @@ YAML
     ${services[@]+"${services[@]}"}
 }
 
-# --- shared services: Solr and Keycloak in kate-services ---------------------------------
-# One Solr and one Keycloak for every site: chart k8s/charts/services, release
+# --- shared services: an organisation's Solr and Keycloak --------------------------------
+# One Solr and one Keycloak for every site of an organisation, in its services
+# namespace (SERVICES_NAMESPACE: kate-services for "default", else org-<name>):
+# chart k8s/charts/services, release
 # "services", switched on by the first site that needs one (or ./kate services
 # up) and only switched off by ./kate services off. A Solr core and a Keycloak
 # realm belong to the site that created it: ConfigMap "owners" in
@@ -1038,11 +1046,11 @@ services_settings() {
     KEYCLOAK_PROVIDER=""
   fi
   [ -z "${SOLR_VERSION}" ] || [[ "${SOLR_VERSION}" =~ ^[0-9][A-Za-z0-9._-]*$ ]] \
-    || fail "solr.version in ./kate-global.yaml: a tag of the solr image, e.g. \"9.10\""
+    || fail "$(organisation_where solr.version): a tag of the solr image, e.g. \"9.10\""
   [ -z "${KEYCLOAK_DOMAIN}" ] || [[ "${KEYCLOAK_DOMAIN}" =~ ^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,}$ ]] \
-    || fail "keycloak.domain in ./kate-global.yaml is not a domain: ${KEYCLOAK_DOMAIN}"
+    || fail "$(organisation_where keycloak.domain) is not a domain: ${KEYCLOAK_DOMAIN}"
   [[ "${KEYCLOAK_ENVIRONMENT}" == staging || "${KEYCLOAK_ENVIRONMENT}" == production ]] \
-    || fail "keycloak.environment in ./kate-global.yaml must be staging or production"
+    || fail "$(organisation_where keycloak.environment) must be staging or production"
 }
 
 # owner <key>: the namespace of the site that owns a core or realm, or nothing
@@ -1087,7 +1095,7 @@ services_up() {
   [ "${want_solr}" = false ] || SOLR_ON=true
   [ "${want_keycloak}" = false ] || KEYCLOAK_ON=true
   if [ "${KEYCLOAK_ON}" = true ] && [ -z "${KEYCLOAK_DOMAIN}" ]; then
-    fail "Keycloak needs its own domain: keycloak.domain in ./kate-global.yaml (e.g. auth.example.com, with a DNS record like the sites')"
+    fail "Keycloak needs its own domain: $(organisation_where keycloak.domain) (e.g. auth.example.com, with a DNS record like the sites')"
   fi
   local taken
   taken="$(kubectl get namespaces -o json | jq -r --arg d "${KEYCLOAK_DOMAIN}" \
@@ -1097,9 +1105,12 @@ services_up() {
     '.items[] | select($d != "" and .metadata.name != $ns and .metadata.annotations["typo3-kate/keycloak-domain"] == $d) | .metadata.name' | head -1)"
   [ -z "${taken}" ] || fail "keycloak.domain ${KEYCLOAK_DOMAIN} is the domain of the Keycloak in ${taken}: each organisation's Keycloak needs its own"
 
-  step "Shared services (namespace ${SERVICES_NAMESPACE}): Solr $([ "${SOLR_ON}" = true ] && echo "on, ${SOLR_VERSION:-chart default}" || echo off), Keycloak $([ "${KEYCLOAK_ON}" = true ] && echo "on, https://${KEYCLOAK_DOMAIN}/" || echo off)"
-  kubectl create namespace "${SERVICES_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl annotate namespace "${SERVICES_NAMESPACE}" --overwrite typo3-kate/keycloak-domain="${KEYCLOAK_DOMAIN}" >/dev/null
+  step "Services of organisation ${ORGANISATION} (namespace ${SERVICES_NAMESPACE}): Solr $([ "${SOLR_ON}" = true ] && echo "on, ${SOLR_VERSION:-chart default}" || echo off), Keycloak $([ "${KEYCLOAK_ON}" = true ] && echo "on, https://${KEYCLOAK_DOMAIN}/" || echo off)"
+  # The namespace is the organisation's, like its sites'
+  kubectl create namespace "${SERVICES_NAMESPACE}" --dry-run=client -o json \
+    | jq --arg o "${ORGANISATION}" --arg d "${KEYCLOAK_DOMAIN}" '.metadata.labels["typo3-kate/organisation"] = $o
+        | .metadata.annotations = {"typo3-kate/organisation": $o, "typo3-kate/keycloak-domain": $d}' \
+    | kubectl apply -f - >/dev/null
   if [ "${KEYCLOAK_ON}" = true ]; then
     if ! ks get secret keycloak >/dev/null 2>&1; then
       A="$(openssl rand -hex 24)" B="$(openssl rand -hex 24)" C="$(openssl rand -base64 18 | tr -d '/+=')A1." \
@@ -1132,8 +1143,9 @@ services_release() {
   local values chart
   chart="$(cd "${ROOT}/k8s/charts/services" && find . -type f | LC_ALL=C sort | xargs cat | openssl dgst -sha256 -r | cut -c1-64)"
   values="$(jq -nc --argjson solr "${SOLR_ON}" --argjson keycloak "${KEYCLOAK_ON}" \
-    --arg version "${SOLR_VERSION}" --arg domain "${KEYCLOAK_DOMAIN}" --arg chart "${chart}" '
-    {solr: ({enabled: $solr} + (if $version != "" then {image: {tag: $version}} else {} end)),
+    --arg version "${SOLR_VERSION}" --arg domain "${KEYCLOAK_DOMAIN}" --arg chart "${chart}" --arg org "${ORGANISATION}" '
+    {organisation: $org,
+     solr: ({enabled: $solr} + (if $version != "" then {image: {tag: $version}} else {} end)),
      keycloak: ({enabled: $keycloak} + (if $domain != "" then {domain: $domain} else {} end)),
      chartChecksum: $chart}')"
   local released deployed
@@ -1167,10 +1179,10 @@ keycloak_routing() {
   else
     issuer="$(issuer_for "${KEYCLOAK_ENVIRONMENT}")"
     provider="${KEYCLOAK_PROVIDER:-$(dns_default)}"
-    dns_provider_check "${provider}" "keycloak.provider in ./kate-global.yaml"
+    dns_provider_check "${provider}" "$(organisation_where keycloak.provider)"
     args=(--hostname "${domain}" --issuer "${issuer}" --dns-provider "${provider}")
     restore_certificate "${SERVICES_NAMESPACE}" site-tls "${domain}" "${issuer}" "${domain}" \
-      || warn_new_production "${issuer}" "${SERVICES_NAMESPACE}" site-tls "${domain}" "keycloak.environment in ./kate-global.yaml"
+      || warn_new_production "${issuer}" "${SERVICES_NAMESPACE}" site-tls "${domain}" "$(organisation_where keycloak.environment)"
     kubectl -n gateway-system delete referencegrant "site-${SERVICES_NAMESPACE}" --ignore-not-found >/dev/null
   fi
   cmd_manifests "${args[@]}" | yq 'select(.kind != "HTTPRoute")' | ks apply -f - >/dev/null
@@ -1187,7 +1199,7 @@ keycloak_routing() {
   else
     wait_for "Let's Encrypt certificate for ${domain} (DNS-01, a few minutes the first time)" \
       "$0" __wait-certificate "${SERVICES_NAMESPACE}" site \
-      || certificate_failed "${SERVICES_NAMESPACE}" site "${domain}" "keycloak.environment in ./kate-global.yaml"
+      || certificate_failed "${SERVICES_NAMESPACE}" site "${domain}" "$(organisation_where keycloak.environment)"
     save_certificate "${SERVICES_NAMESPACE}" site-tls "${domain}"
   fi
   wait_for "Gateway" kubectl -n "${SERVICES_NAMESPACE}" wait gateway/site --for=condition=Programmed --timeout=2m
@@ -1406,7 +1418,7 @@ solr_sync() {
   done < <(jq -r '.configsets[] | .name as $set | .cores[] | "\(.name) \($set) \(.schema)"' <<<"${SOLR_SPEC}")
 
   if [ "${restart}" = true ]; then
-    note "Restarting Solr for every site (new solr.xml, typo3lib or another configset for a core)"
+    note "Restarting Solr for every site of the organisation (new solr.xml, typo3lib or another configset for a core)"
     ks delete pod solr-0 >/dev/null
     local _
     for _ in $(seq 1 60); do
@@ -2220,10 +2232,13 @@ cmd_solr() {
 }
 
 # --- services: the shared Solr and Keycloak ------------------------------------------
-# services_users <solr|keycloak>: the sites whose release uses it
+# services_users <solr|keycloak>: the sites of ORGANISATION whose release uses it
+# (a site from before organisations has no annotation and is in "default")
 services_users() {
   local ns
-  for ns in $(kubectl get namespaces -l typo3-kate/site=true -o jsonpath='{.items[*].metadata.name}'); do
+  for ns in $(kubectl get namespaces -o json | jq -r --arg o "${ORGANISATION}" '.items[]
+      | select(.metadata.annotations["typo3-kate/project"] != null)
+      | select((.metadata.annotations["typo3-kate/organisation"] // "default") == $o) | .metadata.name'); do
     helm -n "${ns}" get values "${RELEASE}" -o json 2>/dev/null | jq -e --arg s "$1" '.[$s].enabled == true' >/dev/null 2>&1 \
       && kubectl get namespace "${ns}" -o json | jq -r '.metadata.annotations["typo3-kate/project"] // .metadata.name'
   done
@@ -2516,6 +2531,8 @@ cmd_remove() {
   site_namespace "${project}"
   local owner
   owner="$(kubectl get namespace "${NAMESPACE}" -o json | jq -r '.metadata.annotations["typo3-kate/project"] // ""')"
+  # what it has in the shared services is in its organisation's
+  organisation_set "$(kubectl get namespace "${NAMESPACE}" -o json | jq -r '.metadata.annotations["typo3-kate/organisation"] // "default"')"
   [ "${owner}" = "${project}" ] \
     || fail "namespace ${NAMESPACE} is not marked as site ${project} (annotation typo3-kate/project: '${owner}'); deploy it once with ./kate deploy ${project}, or remove it by hand"
 

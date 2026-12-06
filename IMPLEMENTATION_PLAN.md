@@ -33,7 +33,7 @@ Design:
 **Goal**: services namespace, release, owners, sweep, Keycloak routing and certificate per organisation; the namespace label on deploy.
 **Success Criteria**: two sites of different organisations with the same core name both deploy; a site of organisation A can't reach organisation B's Solr.
 **Tests**: shellcheck; live deploy of two organisations.
-**Status**: Not Started
+**Status**: Complete in code; live deploy of two organisations pending
 
 ## Stage 4: Commands
 **Goal**: `./kate services`, `./kate solr`, `./kate password --keycloak` take `--org` (asked when there are several); `./kate status` shows the organisation; removing an organisation's last app offers to remove its services; completion.
