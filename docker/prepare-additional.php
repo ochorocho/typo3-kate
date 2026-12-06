@@ -1,46 +1,41 @@
 <?php
 
 // Build time (docker/Dockerfile), for a site with its own
-// config/system/additional.php (instead of the shared one): make it end like
-// the shared one, with the cluster glue. Last, so the cluster's environment
-// variables win over the site's settings:
-//  1. kubernetes.php
+// config/system/additional.php (instead of the shared one): the image runs
+// it, then the cluster glue, like the shared one's ending:
+//  1. kubernetes.php, last, so the cluster's environment variables win
 //  2. StderrLogging::configure(), which rewrites the LOG configuration
-// A file that already requires kubernetes.php is left as it is. Only the
-// image's copy changes; the site's own file (DDEV) stays without it.
+// The site's file becomes additional.site.php and additional.php a wrapper
+// around it. The glue is in the wrapper, not appended to the site's file: a
+// `return` in there must not skip it (TYPO3 would run with the placeholder
+// encryption key of docker/settings.php). A site's file that requires
+// kubernetes.php itself decides where it comes; the wrapper then adds nothing.
+// Only the image changes; the site's own file (DDEV) stays as it is.
 
 $file = $argv[1] ?? '';
 if (!is_file($file)) {
     fwrite(STDERR, "Usage: php prepare-additional.php <config/system/additional.php>\n");
     exit(1);
 }
-$code = file_get_contents($file);
-
-// The code without comments, so a comment that mentions it doesn't count
-$codeOnly = '';
-foreach (token_get_all($code) as $token) {
-    if (is_array($token) && in_array($token[0], [T_COMMENT, T_DOC_COMMENT], true)) {
-        continue;
-    }
-    $codeOnly .= is_array($token) ? $token[1] : $token;
-}
-if (preg_match('~\b(require|include)(_once)?\b[^;]*kubernetes\.php~', $codeOnly)) {
-    echo "additional.php of the site already requires kubernetes.php: unchanged\n";
-    exit(0);
+$siteFile = dirname($file) . '/additional.site.php';
+if (!rename($file, $siteFile)) {
+    fwrite(STDERR, "Cannot move {$file} to {$siteFile}\n");
+    exit(1);
 }
 
-// A closing tag at the end would print the appended code instead of running it
-$code = preg_replace('~\?>\s*$~', '', rtrim($code));
+$wrapper = <<<'PHP'
+<?php
 
-$code .= <<<'PHP'
-
-
-// typo3-kate (added at build time, docker/prepare-additional.php): the
-// cluster glue last, so it wins
-require __DIR__ . '/kubernetes.php';
-\B13\StderrLogging\StderrLogging::configure();
+// typo3-kate (written at build time, docker/prepare-additional.php): the
+// site's own settings, then the cluster glue, unless the site's file has
+// loaded it already
+require __DIR__ . '/additional.site.php';
+if (!in_array(realpath(__DIR__ . '/kubernetes.php'), get_included_files(), true)) {
+    require __DIR__ . '/kubernetes.php';
+    \B13\StderrLogging\StderrLogging::configure();
+}
 
 PHP;
 
-file_put_contents($file, $code);
-echo "additional.php of the site: kubernetes.php added at the end\n";
+file_put_contents($file, $wrapper);
+echo "additional.php of the site: now additional.site.php, followed by kubernetes.php\n";

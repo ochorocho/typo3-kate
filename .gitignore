@@ -22,8 +22,10 @@
 /.ddev/db_snapshots/
 /.ddev/.homeadditions/
 
-# Composer auth (may contain tokens)
+# Composer auth (may contain tokens), also a site's own
 /auth.json
+/projects/*/auth.json
+/projects/*/.env
 
 # Your cluster settings: domain, tokens, Helm overrides (see kate-global.example.yaml)
 /kate-global.yaml

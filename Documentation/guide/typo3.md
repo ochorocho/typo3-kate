@@ -47,12 +47,15 @@ Only `projects/_example` (the template) and `projects/kate` are part of this rep
 
 Shared by all sites, in the repository root: `packages/` (`k8s-health`, `k8s-starter`), `config/system/` (the cluster glue: all configuration from environment variables), `docker/` and `k8s/`. The image build replaces a site's own `config/system/`, e.g. the one a DDEV project brings, except its `additional.php` (see below).
 
-Settings of one site go in its own `config/system/additional.php`. The image build keeps that file instead of the shared one and adds the shared one's ending to the image's copy:
+Settings of one site go in its own `config/system/additional.php`. The image build keeps that file instead of the shared one, as `additional.site.php`, and writes an `additional.php` that runs it and then the shared one's ending:
 
 ```php
+require __DIR__ . '/additional.site.php';           // the site's own file
 require __DIR__ . '/kubernetes.php';                // the cluster glue, last, so it wins
 \B13\StderrLogging\StderrLogging::configure();      // logs as JSON lines to stderr
 ```
+
+The cluster glue always runs, also when the site's file ends early with a `return`.
 
 Values that differ per environment come in as environment variables through `helm.typo3.extraEnv` in the site's `kate.yaml`:
 
@@ -70,9 +73,10 @@ helm:
       SITE_NAME: Shop
 ```
 
-- **Already there:** if the file already requires `kubernetes.php` (in code, not just a comment), it stays as it is. The site then decides where it comes, for example before its own settings, so those can override the cluster's.
-- **What stays the same:** the file in the site's repository isn't changed, so DDEV keeps working without `kubernetes.php`. A closing `?>` at the end is removed in the image's copy.
+- **Already there:** if the site's file requires `kubernetes.php` itself, nothing is added after it. The site then decides where it comes, for example before its own settings, so those can override the cluster's.
+- **What stays the same:** the file in the site's repository isn't changed, so DDEV keeps working without `kubernetes.php`.
 - **What is replaced:** everything else in the site's `config/system/` (`settings.php`, …) is replaced by the shared files, and the build log names each one. A site without its own `additional.php` gets the shared one.
+- **Never in the image:** from the site's folder, `.env*`, `auth.json` (the build's `composer install` still uses it), `kate.yaml`, `.git`, `.ddev`, `node_modules` and SQL dumps (`*.sql`, `*.sql.gz`) are left out.
 - **Needs:** the site's `composer.json` must require what `kubernetes.php` uses (`b13/distributed-locks`, `b13/stderr-logging`), as `projects/kate` does.
 
 `projects/<name>/kate.yaml`:
@@ -151,7 +155,7 @@ Helm values, the last one wins:
 
 1. `k8s/values/cluster.yaml`
 2. `helm:` in `kate-global.yaml` (every site)
-3. what `./kate values` derives from the domain: media and Mercure URLs, where the HTTPRoute attaches, its hostnames
+3. what `./kate values` derives from the domain: media and Mercure URLs, where the HTTPRoute attaches, its hostnames, and the hosts TYPO3 answers for (`typo3.trustedHostsPattern`: the domain, plus the nodes' addresses for the site on the node IPs)
 4. `helm:` in `projects/<name>/kate.yaml`
 
 Running it again is safe: Secrets, the database and the pages are left as they are, and the new image rolls out without downtime.

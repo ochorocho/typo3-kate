@@ -115,7 +115,7 @@ This applies to every `./kate` command that reads the site (`deploy`, `status`, 
 | `domain` | none | public hostname. The site gets its own Gateway and certificate, or uses the wildcard one if the domain is one level below `acme.wildcard.domain`. Without a domain the site answers on the node IPs |
 | `acme.environment` | `staging` | `staging` or `production` for the site's own certificate. Ignored for a site under the wildcard |
 | `acme.provider` | `acme.defaultProvider` | the DNS provider (a name from `acme.providers` in `kate-global.yaml`) that proves the site's domain. Ignored for a site under the wildcard, which uses `acme.wildcard.provider` |
-| `namespace` | the folder name | Kubernetes namespace. `projects/kate` keeps `typo3` from before `projects/` existed |
+| `namespace` | the folder name | Kubernetes namespace: the site's own. Not one of the cluster's (`kube-*`, `default`, `kate-services`, `gateway-system`, `cert-manager`, …), and `./kate deploy` refuses a namespace that exists already without being a site's. `projects/kate` keeps `typo3` from before `projects/` existed |
 | `nodeIPs` | `false` | also answer on `https://<node-ip>/` with the cluster CA. One site only; always `true` without a domain |
 | `imgproxy.enabled` | `false` | process images with [imgproxy](../guide/typo3#images-imagemagick-or-imgproxy) instead of ImageMagick. Needs a `domain` and `ochorocho/kate-imgproxy` in the site's `composer.json` |
 | `solr.enabled` | `false` | use the [shared Solr](../guide/services#solr). Needs the cores file and EXT:solr in the image. Its version is `solr.version` in `kate-global.yaml` |
@@ -229,7 +229,7 @@ Other providers (deSEC, INWX, OVH, Gandi, …) exist as cert-manager webhooks li
 
 1. `k8s/values/cluster.yaml`: the defaults for this cluster
 2. `helm:` in `kate-global.yaml`: every site
-3. what `./kate values` derives from the site's domain: media and Mercure URLs, where the HTTPRoute attaches, its hostnames
+3. what `./kate values` derives from the site's domain: media and Mercure URLs, where the HTTPRoute attaches, its hostnames, and the hosts TYPO3 answers for (`typo3.trustedHostsPattern`: the domain, plus the nodes' addresses for the site on the node IPs)
 4. `helm:` in `projects/<name>/kate.yaml`: this site
 
 Lists are replaced, not merged: to change one option of the messenger command, give the whole command. Any value of `k8s/charts/typo3/values.yaml` can be set.

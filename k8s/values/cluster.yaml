@@ -4,7 +4,9 @@
 #     --set image.repository=<master-ip>:30500/<project> --set image.digest=sha256:...
 
 typo3:
-  trustedHostsPattern: ".*"           # the site answers on every node IP
+  # Only without ./kate: ./kate deploy sets the site's domain and, for the
+  # site on the node IPs, the nodes' addresses (./kate values)
+  trustedHostsPattern: ".*"
   reverseProxyIP: "10.42.0.0/16"      # Traefik runs as a pod in k3s' pod network
   existingSecret: typo3-env           # created once by ./kate deploy, never by Helm
   logLevel: notice

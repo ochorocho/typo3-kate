@@ -25,3 +25,11 @@ projects/*/vendor/
 projects/*/public/
 projects/*/var/
 projects/*/config/system/settings.php
+# and what a site's folder may hold next to the site (a named build context,
+# as ./kate deploy passes it, has no ignore file: docker/Dockerfile removes these too)
+projects/*/.git
+projects/*/.ddev
+projects/*/.env*
+projects/*/node_modules
+projects/*/*.sql
+projects/*/*.sql.gz

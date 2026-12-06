@@ -23,7 +23,7 @@
 #   ./kate reprocess [<site>]                  make every processed image again
 #   ./kate composer <site> [<arguments>]       composer for a site, with its own PHP
 #   ./kate dns [--ip <ipv4>] [--ttl 300] [--yes]  A record *.<acme.wildcard.domain>
-#   ./kate values <site-url> [--hostname <domain>] [--node-ips]       (CI)
+#   ./kate values <site-url> [--hostname <domain>] [--node-ips] [--trusted-host <host>]...  (CI)
 #   ./kate manifests [--hostname <domain> --issuer <issuer>] [--node-ips]  (CI)
 #   ./kate autocomplete [bash|zsh] [--print]   tab completion for your shell
 #
@@ -102,6 +102,11 @@ list_projects() {
 }
 
 valid_name() { [[ "$1" =~ ^[a-z0-9]([-a-z0-9]{0,40}[a-z0-9])?$ ]]; }
+# valid_namespace <name>: a site's namespace, never one of the cluster's own
+# (./kate remove deletes a site's namespace)
+CLUSTER_NAMESPACES="default kate-services typo3-kate-certificates gateway-system cert-manager mariadb-system registry headlamp"
+valid_namespace() { valid_name "$1" && [[ "$1" != kube-* ]] && [[ " ${CLUSTER_NAMESPACES} " != *" $1 "* ]]; }
+valid_domain() { [[ "$1" =~ ^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,}$ ]]; }
 
 # load_project <site> [<dir>] [<file>]: PROJECT, PROJECT_DIR (default
 # projects/<site>), PROJECT_FILE (default <dir>/kate.yaml; SITE_FILE for
@@ -126,7 +131,11 @@ load_project() {
   fi
   setting() { if [ -f "${PROJECT_FILE}" ]; then yq -r "$1" <<<"${SITE_SETTINGS}"; else echo "$2"; fi; }
   NAMESPACE="$(setting ".namespace // \"${PROJECT}\"" "${PROJECT}")"
+  valid_namespace "${NAMESPACE}" \
+    || fail "namespace '${NAMESPACE}' of ${SITE_FILE}: lowercase letters, digits and dashes, and none of the cluster's own (kube-*, ${CLUSTER_NAMESPACES// /, })"
   DOMAIN="$(setting '.domain // ""' "")"
+  [ -z "${DOMAIN}" ] || valid_domain "${DOMAIN}" \
+    || fail "domain in ${SITE_FILE} is not a domain (lowercase, e.g. shop.example.com): ${DOMAIN}"
   ACME_ENVIRONMENT="$(setting '.acme.environment // "staging"' staging)"
   NODE_IPS="$(setting '.nodeIPs // false' false)"
   [ -n "${DOMAIN}" ] || NODE_IPS=true
@@ -168,6 +177,7 @@ load_project() {
   KEYCLOAK_REALM="$(setting '.keycloak.realm // ""' "")"
   [ -z "${KEYCLOAK_REALM}" ] || [[ "${KEYCLOAK_REALM}" =~ ^[A-Za-z0-9._-]+$ ]] \
     || fail "keycloak.realm in ${SITE_FILE}: letters, digits and . _ - only"
+  [ "${KEYCLOAK_REALM}" != master ] || fail "keycloak.realm in ${SITE_FILE}: the master realm belongs to Keycloak itself"
 }
 
 # solr_check: the cores file (format of ddev/ddev-typo3-solr) is there and
@@ -191,6 +201,7 @@ solr_check() {
       (if (.path | path_ok) then empty else "configset \(.name): path must be relative" end),
       (.cores // [] | .[] |
         (if (.name | name_ok) then empty else "core name \(.name): letters, digits, _ and - only" end),
+        (if (.name | IN("configsets", "typo3lib", "lib", "filestore", "userfiles")) then "core name \(.name): a folder of Solr itself" else empty end),
         (if (.schema | type) == "string" and (.schema | test("^[A-Za-z0-9_./-]+\\.xml$")) and (.schema | split("/") | index("..") | not)
          then empty else "core \(.name): schema must be a relative .xml path" end))),
     ([.configsets // [] | .[].cores // [] | .[].name] | group_by(.) | .[] | select(length > 1) | "core \(.[0]) is defined twice"),
@@ -297,13 +308,14 @@ secret_value() { k get secret "$1" -o jsonpath="{.data.$2}" | base64 -d; }
 #   --node-ips           also the cluster's public-gateway (https listener, node IPs), any host
 # Without either: public-gateway only, for any host.
 cmd_values() {
-  local usage="Usage: ./kate values <site-url> [--hostname <domain>] [--node-ips]"
+  local usage="Usage: ./kate values <site-url> [--hostname <domain>] [--node-ips] [--trusted-host <host>]..."
   [ $# -ge 1 ] || fail "${usage}"
-  local site_url="${1%/}" hostname="" node_ips=false
+  local site_url="${1%/}" hostname="" node_ips=false trusted=()
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --hostname) [ $# -ge 2 ] || fail "${usage}"; hostname="$2"; shift 2 ;;
+      --trusted-host) [ $# -ge 2 ] || fail "${usage}"; trusted+=("$2"); shift 2 ;;
       --node-ips) node_ips=true; shift ;;
       *) fail "${usage}" ;;
     esac
@@ -319,7 +331,19 @@ cmd_values() {
     refs+=('{"name": "public-gateway", "namespace": "gateway-system", "sectionName": "https"}')
     hostnames="[]"   # node IPs carry no hostname
   fi
-  SITE_URL="${site_url}" PARENT_REFS="[$(IFS=,; echo "${refs[*]}")]" HOSTNAMES="${hostnames}" yq -n '
+  # TYPO3 answers for these hosts only (trustedHostsPattern, matched as
+  # /^...$/i): the site URL's, the domain and each --trusted-host, e.g. the
+  # node IPs. Any other Host header would end up in links TYPO3 builds.
+  local host pattern=""
+  trusted+=("$(sed -E 's#^[a-z]+://##; s#[/:].*$##' <<<"${site_url}")")
+  [ -z "${hostname}" ] || trusted+=("${hostname}")
+  while IFS= read -r host; do
+    [[ "${host}" =~ ^[A-Za-z0-9.-]+$ ]] || fail "not a host name: ${host} (${usage})"
+    pattern+="${pattern:+|}${host//./\\.}"
+  done < <(printf '%s\n' "${trusted[@]}" | sort -u)
+  SITE_URL="${site_url}" PARENT_REFS="[$(IFS=,; echo "${refs[*]}")]" HOSTNAMES="${hostnames}" \
+  TRUSTED_HOSTS="(${pattern})(:[0-9]+)?" yq -n '
+    .typo3.trustedHostsPattern = strenv(TRUSTED_HOSTS) |
     .typo3.extraEnv.TYPO3_S3_PUBLIC_URL = strenv(SITE_URL) + "/media/typo3/" |
     .mercure.publicUrl = strenv(SITE_URL) + "/.well-known/mercure" |
     .imgproxy.sourceUrl = strenv(SITE_URL) |
@@ -524,9 +548,16 @@ cmd_deploy() {
      | select(.ns != $ns)
      | {ns, project: (.a["typo3-kate/project"] // "from before projects/"), domain: (.a["typo3-kate/domain"] // ""),
         nodeIPs: (.l["gateway-access"] == "public")}]')"
-  owner="$(kubectl get namespace "${NAMESPACE}" -o json 2>/dev/null | jq -r '.metadata.annotations["typo3-kate/project"] // ""' || true)"
+  local existing
+  existing="$(kubectl get namespace "${NAMESPACE}" --ignore-not-found -o json)"
+  owner="$(jq -r '.metadata.annotations["typo3-kate/project"] // ""' <<<"${existing:-null}")"
   [ -z "${owner}" ] || [ "${owner}" = "${PROJECT}" ] \
     || fail "namespace ${NAMESPACE} belongs to site ${owner}: set another namespace in ${SITE_FILE}"
+  # A namespace that is there but nobody's site is somebody else's: never
+  # take it over (./kate remove would delete it)
+  [ -z "${existing}" ] || [ -n "${owner}" ] \
+    || [ "$(jq -r '.metadata.labels["gateway-access"] // ""' <<<"${existing}")" = public ] \
+    || fail "namespace ${NAMESPACE} exists already and is not a site's (no annotation typo3-kate/project): set another namespace in ${SITE_FILE}"
   if [ -n "${DOMAIN}" ]; then
     taken="$(jq -r --arg d "${DOMAIN}" '.[] | select(.domain == $d) | "\(.project) (namespace \(.ns))"' <<<"${others}")"
     [ -z "${taken}" ] || fail "${DOMAIN} is already the domain of ${taken}"
@@ -565,6 +596,7 @@ cmd_deploy() {
     mkdir "${WORK_DIR}/site"
     tar -C "${PROJECT_DIR}" --exclude=./.git --exclude=./.ddev --exclude=./node_modules \
       --exclude=./vendor --exclude=./public --exclude=./var --exclude=./config/system/settings.php \
+      --exclude='./.env*' --exclude='./*.sql' --exclude='./*.sql.gz' \
       -cf - . | tar -C "${WORK_DIR}/site" -xf -
     meta="${WORK_DIR}/build-meta.json"
     # Logins for private Composer repositories, as a build secret (never in a layer)
@@ -583,11 +615,12 @@ cmd_deploy() {
 
   # 2. namespace + secrets
   step "Namespace ${NAMESPACE} (site ${PROJECT})"
-  kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl annotate namespace "${NAMESPACE}" --overwrite \
-    typo3-kate/project="${PROJECT}" typo3-kate/domain="${DOMAIN}" >/dev/null
-  # lets its TYPO3 pods reach the shared Solr and Keycloak
-  kubectl label namespace "${NAMESPACE}" typo3-kate/site=true --overwrite >/dev/null
+  # Created with its site in one step, so it is never there without an owner.
+  # The label lets its TYPO3 pods reach the shared Solr and Keycloak.
+  kubectl create namespace "${NAMESPACE}" --dry-run=client -o json \
+    | jq --arg p "${PROJECT}" --arg d "${DOMAIN}" '.metadata.annotations = {"typo3-kate/project": $p, "typo3-kate/domain": $d}
+        | .metadata.labels["typo3-kate/site"] = "true"' \
+    | kubectl apply -f - >/dev/null
   if [ "${NODE_IPS}" = true ]; then
     # may attach to public-gateway's https listener, which answers on the node IPs
     kubectl label namespace "${NAMESPACE}" gateway-access=public --overwrite >/dev/null
@@ -822,7 +855,16 @@ YAML
   step "Helm release ${RELEASE}"
   local values_args=("${site_url}")
   [ -z "${DOMAIN}" ] || values_args+=(--hostname "${DOMAIN}")
-  [ "${NODE_IPS}" = false ] || values_args+=(--node-ips)
+  if [ "${NODE_IPS}" = true ]; then
+    # On the node IPs the site answers for any host name: TYPO3 accepts the
+    # nodes' addresses and names only
+    local address
+    values_args+=(--node-ips)
+    for address in $(kubectl get nodes -o jsonpath='{range .items[*].status.addresses[*]}{.address}{"\n"}{end}' \
+        | { grep -E '^[A-Za-z0-9.-]+$' || true; } | sort -u); do
+      values_args+=(--trusted-host "${address}")
+    done
+  fi
   cmd_values "${values_args[@]}" > "${WORK_DIR}/site.yaml"
   local imgproxy_args=()
   if [ "${IMGPROXY}" = true ]; then
@@ -904,7 +946,9 @@ YAML
 # up) and only switched off by ./kate services off. A Solr core and a Keycloak
 # realm belong to the site that created it: ConfigMap "owners" in
 # kate-services, keys solr.core.<name> and keycloak.realm.<name>, the site's
-# namespace as value.
+# namespace as value ("removed:<namespace>" for what a removed site left
+# behind: services_sweep deletes it before another site can get the name).
+# solr.shared: the site whose solr.xml and typo3lib Solr runs with.
 SERVICES_NAMESPACE=kate-services
 SERVICES_RELEASE=services
 SOLR_DATA=/var/solr/data
@@ -939,14 +983,18 @@ services_settings() {
 }
 
 # owner <key>: the namespace of the site that owns a core or realm, or nothing
-owner() { ks get configmap owners -o json 2>/dev/null | jq -r --arg k "$1" '.data[$k] // empty' || true; }
+# (also for what a removed site left behind)
+owner() { ks get configmap owners -o json 2>/dev/null | jq -r --arg k "$1" '.data[$k] // empty | select(startswith("removed:") | not)' || true; }
 owner_set() {   # <key> <namespace>
   ks create configmap owners --dry-run=client -o yaml | ks apply -f - >/dev/null
   ks patch configmap owners --type merge -p "$(jq -nc --arg k "$1" --arg v "$2" '{data: {($k): $v}}')" >/dev/null
 }
 owner_unset() { ks patch configmap owners --type json -p "$(jq -nc --arg k "$1" '[{op: "remove", path: "/data/\($k)"}]')" >/dev/null 2>&1 || true; }
-# owned_by <namespace>: the keys a site owns, one per line
-owned_by() { ks get configmap owners -o json 2>/dev/null | jq -r --arg ns "$1" '.data // {} | to_entries[] | select(.value == $ns) | .key' || true; }
+# owned_by <namespace>: the cores and realms a site owns, as keys, one per line
+owned_by() {
+  ks get configmap owners -o json 2>/dev/null | jq -r --arg ns "$1" '.data // {} | to_entries[]
+    | select(.value == $ns and (.key | test("^(solr\\.core|keycloak\\.realm)\\."))) | .key' || true
+}
 
 # services_owner_check: none of the site's cores and realms belongs to another
 # site. Before anything is built or changed.
@@ -1006,6 +1054,12 @@ services_up() {
   fi
 
   services_release
+  # What removed sites left must be gone before a site can get its name
+  services_sweep
+  { [ "${SOLR_ON}" = false ] || [ -z "${LEFT_SOLR}" ]; } \
+    || fail "could not delete what a removed site left in Solr (${LEFT_SOLR}): ./kate services logs solr"
+  { [ "${KEYCLOAK_ON}" = false ] || [ -z "${LEFT_KEYCLOAK}" ]; } \
+    || fail "could not delete what a removed site left in Keycloak (${LEFT_KEYCLOAK}): ./kate services logs keycloak (the admin password of ./kate password --keycloak must still work)"
 }
 
 # services_release: the release with SOLR_ON, KEYCLOAK_ON and the settings;
@@ -1085,15 +1139,23 @@ kcadm_login() {
   # shellcheck disable=SC2016 # expanded by Keycloak's shell
   ks exec deploy/keycloak -c keycloak -- sh -c '/opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config \
       --server http://localhost:8080 --realm master \
-      --user "${KC_BOOTSTRAP_ADMIN_USERNAME}" --password "${KC_BOOTSTRAP_ADMIN_PASSWORD}"' >/dev/null 2>&1 \
-    || fail "kcadm.sh can't log in to Keycloak with the admin from its first start (password changed in the console?)"
+      --user "${KC_BOOTSTRAP_ADMIN_USERNAME}" --password "${KC_BOOTSTRAP_ADMIN_PASSWORD}"' >/dev/null 2>&1
+}
+keycloak_ready() { [ "$(ks get deployment keycloak -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)" = 1 ]; }
+# keycloak_realm_delete <realm>: 0 = the realm is gone
+keycloak_realm_delete() {
+  local out
+  kcadm delete "realms/$1" >/dev/null 2>&1 || true
+  out="$(kcadm get "realms/$1" 2>&1)" && return 1
+  grep -qi 'not found' <<<"${out}"
 }
 
 # keycloak_realms: the site's realm files as realms, each created once (an
 # existing realm is never changed: edit it in the admin console). The realms
 # become the site's, and so does keycloak.realm.
 keycloak_realms() {
-  kcadm_login
+  kcadm_login \
+    || fail "kcadm.sh can't log in to Keycloak with the admin from its first start (password changed in the console?)"
   local realm file created=()
   while read -r realm file; do
     [ -n "${realm}" ] || continue
@@ -1114,27 +1176,57 @@ keycloak_realms() {
 }
 
 # services_forget <namespace>: delete what a removed site has in the shared
-# services: its Solr cores (with their index) and its Keycloak realms
+# services: its Solr cores (with their index) and configsets, its Keycloak
+# realms. What can't be deleted now (the service is off or doesn't answer)
+# stays marked and goes when the service runs again (services_sweep).
 services_forget() {
-  local key name what login=false
+  local key
+  [ "$(owner solr.shared)" != "$1" ] || owner_unset solr.shared
   while read -r key; do
     [ -n "${key}" ] || continue
+    owner_set "${key}" "removed:$1"
+  done < <(owned_by "$1")
+  services_sweep
+}
+
+# services_sweep: delete what removed sites left in the shared services (owners
+# "removed:<namespace>"), as far as the services run. LEFT_SOLR and
+# LEFT_KEYCLOAK: what is still there. An entry only goes with its core or
+# realm: otherwise the next site with that name would get the old index, or
+# the old realm with its users and client secrets.
+LEFT_SOLR=""
+LEFT_KEYCLOAK=""
+services_sweep() {
+  local entries key value namespace name solr="" keycloak=""
+  LEFT_SOLR=""
+  LEFT_KEYCLOAK=""
+  entries="$(ks get configmap owners -o json 2>/dev/null \
+    | jq -r '.data // {} | to_entries[] | select(.value | startswith("removed:")) | "\(.key) \(.value)"' || true)"
+  [ -n "${entries}" ] || return 0
+  while read -r key value; do
+    namespace="${value#removed:}"
     name="${key#*.*.}"
     case "${key}" in
       solr.core.*)
-        what="Solr core"
-        ! ks get pod solr-0 >/dev/null 2>&1 \
-          || solr_api "action=UNLOAD&core=${name}&deleteInstanceDir=true" >/dev/null ;;
+        [ -n "${solr}" ] || solr="$(solr_ready && echo yes || echo no)"
+        if [ "${solr}" = yes ] && solr_core_delete "${name}" && solr_configsets_delete "${namespace}"; then
+          owner_unset "${key}"
+          note "Deleted Solr core ${name} (of the site in ${namespace}) from the shared Solr"
+        else
+          LEFT_SOLR+="${LEFT_SOLR:+, }core ${name}"
+        fi ;;
       keycloak.realm.*)
-        what="Keycloak realm"
-        if ks get deployment keycloak >/dev/null 2>&1; then
-          [ "${login}" = true ] || { kcadm_login; login=true; }
-          kcadm delete "realms/${name}" >/dev/null 2>&1 || true
+        [ -n "${keycloak}" ] || keycloak="$(keycloak_ready && kcadm_login && echo yes || echo no)"
+        if [ "${keycloak}" = yes ] && keycloak_realm_delete "${name}"; then
+          owner_unset "${key}"
+          note "Deleted Keycloak realm ${name} (of the site in ${namespace}) from the shared Keycloak"
+        else
+          LEFT_KEYCLOAK+="${LEFT_KEYCLOAK:+, }realm ${name}"
         fi ;;
     esac
-    owner_unset "${key}"
-    note "Deleted ${what:-${key}} ${name} from the shared services"
-  done < <(owned_by "$1")
+  done <<<"${entries}"
+  [ -z "${LEFT_SOLR}${LEFT_KEYCLOAK}" ] \
+    || note "Still in the shared services, deleted when they run again (./kate services up): ${LEFT_SOLR}${LEFT_SOLR:+${LEFT_KEYCLOAK:+, }}${LEFT_KEYCLOAK}"
 }
 
 # solr_sync <image>: what ddev-typo3-solr's `solrctl apply` does, for the
@@ -1144,9 +1236,30 @@ services_forget() {
 # /var/solr/data/.kate). Solr restarts only for a new solr.xml or typo3lib
 # (first deploy, EXT:solr update), for every site; a changed configset reloads
 # the cores that use it.
+# A configset is the site's own copy, configsets/<namespace>_<name>: sites
+# never replace each other's. solr.xml and typo3lib exist once: they follow
+# the site that installed them (owner solr.shared) and another site's
+# different ones are not copied, or two EXT:solr versions would replace them
+# and restart Solr on every deploy.
 solr_exec() { ks exec solr-0 -c solr -- "$@"; }
 # solr_api <query>: Core Admin API, JSON (also for errors)
 solr_api() { solr_exec wget -qO- --content-on-error "http://localhost:8983/solr/admin/cores?${1}&wt=json" || true; }
+solr_ready() { [ "$(ks get pod solr-0 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)" = True ]; }
+# solr_core_delete <core>: unload it and delete its files, the index included
+# (also a core Solr could not load: its folder is still there). 0 = gone
+solr_core_delete() {
+  [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  solr_api "action=UNLOAD&core=$1&deleteInstanceDir=true" >/dev/null
+  # shellcheck disable=SC2016 # expanded by Solr's shell
+  solr_exec sh -c 'dir="$1/$2"; [ ! -f "${dir}/core.properties" ] || rm -rf "${dir}"; [ ! -e "${dir}/core.properties" ]' \
+    sh "${SOLR_DATA}" "$1" 2>/dev/null
+}
+# solr_configsets_delete <namespace>: a site's configsets and their checksums
+solr_configsets_delete() {
+  valid_name "$1" || return 1
+  # shellcheck disable=SC2016 # expanded by Solr's shell
+  solr_exec sh -c 'rm -rf "$1/configsets/$2_"* "$1/.kate/configset-$2_"*' sh "${SOLR_DATA}" "$1" 2>/dev/null
+}
 
 # solr_core_loaded <core>: wait until Solr has loaded the core; fail with its load error
 solr_core_loaded() {
@@ -1172,12 +1285,21 @@ solr_sync() {
      | select(.spec.containers[0].image == $image)][0].metadata.name // empty')"
   [ -n "${pod}" ] || fail "no running TYPO3 pod with ${image} to copy EXT:solr's files from"
 
+  # solr.xml and typo3lib stay another site's while that site has cores
+  local shared_owner shared_mine=true
+  shared_owner="$(owner solr.shared)"
+  if [ -n "${shared_owner}" ] && [ "${shared_owner}" != "${NAMESPACE}" ] \
+      && kubectl get namespace "${shared_owner}" >/dev/null 2>&1 \
+      && [ -n "$(owned_by "${shared_owner}" | grep '^solr\.core\.' || true)" ]; then
+    shared_mine=false
+  fi
+
   # Units: <name> <path in the image> <target in the Solr volume>
-  local units=() unit name path target hash saved changed=() restart=false
+  local units=() unit name path target hash saved changed=() restart=false prefix="${NAMESPACE}_" differs=()
   units+=("solr.xml $(jq -r .config <<<"${SOLR_SPEC}") ${SOLR_DATA}/solr.xml")
   units+=("typo3lib $(jq -r .typo3lib <<<"${SOLR_SPEC}") ${SOLR_DATA}/typo3lib")
   while read -r name path; do
-    units+=("configset-${name} ${path} ${SOLR_DATA}/configsets/${name}")
+    units+=("configset-${prefix}${name} ${path} ${SOLR_DATA}/configsets/${prefix}${name}")
   done < <(jq -r '.configsets[] | "\(.name) \(.path)"' <<<"${SOLR_SPEC}")
 
   for unit in "${units[@]}"; do
@@ -1188,6 +1310,10 @@ solr_sync() {
       || fail "${path} (${SOLR_CONFIG}) is not in the site's image: is apache-solr-for-typo3/solr installed? ./kate composer ${PROJECT} require apache-solr-for-typo3/solr"
     saved="$(solr_exec cat "${SOLR_DATA}/.kate/${name}.sha256" 2>/dev/null || true)"
     [ "${hash}" != "${saved}" ] || continue
+    if [[ "${name}" != configset-* ]] && [ "${shared_mine}" = false ] && [ -n "${saved}" ]; then
+      differs+=("${name}")
+      continue
+    fi
     note "Copying ${path}"
     # shellcheck disable=SC2016 # expanded by Solr's shell
     k exec "${pod}" -- tar -C "/app/$(dirname "${path}")" -cf - "$(basename "${path}")" \
@@ -1199,11 +1325,16 @@ solr_sync() {
     changed+=("${name}")
     [[ "${name}" == configset-* ]] || restart=true
   done
+  [ "${shared_mine}" = false ] || owner_set solr.shared "${NAMESPACE}"
+  [ ${#differs[@]} -eq 0 ] || gum style --foreground 214 >&2 \
+    "Solr keeps the ${differs[*]} of the site in ${shared_owner}: this site's differ (another EXT:solr version?)." \
+    "One Solr runs one of them for every site: use the same EXT:solr version in all of them."
 
   # A core of another configset (e.g. ext_solr_13_0_0 before an EXT:solr
   # update): point it at its configset from the file, which needs a restart
   local core set schema current
   while read -r core set schema; do
+    set="${prefix}${set}"
     current="$(solr_exec sed -n 's/^configSet=//p' "${SOLR_DATA}/${core}/core.properties" 2>/dev/null || true)"
     [ -n "${current}" ] && [ "${current}" != "${set}" ] || continue
     note "Core ${core}: configset ${current} -> ${set} (reindex it afterwards)"
@@ -1212,7 +1343,7 @@ solr_sync() {
   done < <(jq -r '.configsets[] | .name as $set | .cores[] | "\(.name) \($set) \(.schema)"' <<<"${SOLR_SPEC}")
 
   if [ "${restart}" = true ]; then
-    note "Restarting Solr for every site (new solr.xml, typo3lib or configset of a core)"
+    note "Restarting Solr for every site (new solr.xml, typo3lib or another configset for a core)"
     ks delete pod solr-0 >/dev/null
     local _
     for _ in $(seq 1 60); do
@@ -1227,6 +1358,7 @@ solr_sync() {
   # loaded its cores, so wait for each one (or its load error).
   local response created=() reloaded=()
   while read -r core set schema; do
+    set="${prefix}${set}"
     owner_set "solr.core.${core}" "${NAMESPACE}"
     if solr_exec test -f "${SOLR_DATA}/${core}/core.properties" 2>/dev/null; then
       solr_core_loaded "${core}"
@@ -1694,6 +1826,7 @@ cmd_new() {
   if [ "${domain_set}" = false ]; then
     domain="$(ask_input "--domain" "Domain (empty: answer on the node IPs instead, one site only)" "" "${name}.example.com")"
   fi
+  [ -z "${domain}" ] || valid_domain "${domain}" || fail "--domain: not a domain (lowercase, e.g. shop.example.com): ${domain}"
   if [ -n "${domain}" ] && [ -z "${acme}" ]; then
     # staging by default: production allows 5 certificates per week for a domain
     if interactive; then
@@ -1713,7 +1846,8 @@ cmd_new() {
       namespace="${name}"
     fi
   fi
-  valid_name "${namespace}" || fail "namespace '${namespace}': lowercase letters, digits and dashes only"
+  valid_namespace "${namespace}" \
+    || fail "namespace '${namespace}': lowercase letters, digits and dashes, and none of the cluster's own (kube-*, ${CLUSTER_NAMESPACES// /, })"
   if [ -z "${php}" ]; then
     if interactive; then
       # shellcheck disable=SC2086 # one version per word
@@ -2051,7 +2185,8 @@ cmd_services() {
       } | gum table --print --separator "," --columns "Service,State,Version / URL,Admin,Sites"
       local owners
       owners="$(ks get configmap owners -o json 2>/dev/null | jq -r '.data // {} | to_entries | sort_by(.key)[]
-        | "\(.key | sub("^solr\\.core\\."; "Solr core,") | sub("^keycloak\\.realm\\."; "Keycloak realm,")),\(.value)"' || true)"
+        | "\(.key | sub("^solr\\.core\\."; "Solr core,") | sub("^keycloak\\.realm\\."; "Keycloak realm,")
+            | sub("^solr\\.shared$"; "Solr,solr.xml and typo3lib")),\(.value | sub("^removed:"; "removed, was "))"' || true)"
       [ -z "${owners}" ] || gum table --print --separator "," --columns "Kind,Name,Site namespace" <<<"${owners}"
       ;;
     up)
@@ -2426,7 +2561,7 @@ _kate() {
       new:--from) words="${sites}" ;;
       deploy:--site-config) mapfile -t COMPREPLY < <(compgen -f -- "${cur}"); return ;;
       manifests:--issuer) words="letsencrypt letsencrypt-staging" ;;
-      new:--domain | new:--namespace | values:--hostname | manifests:--hostname | logs:--since | logs:--tail | services:--since | services:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port | solr:--address | solr:--port) COMPREPLY=(); return ;;
+      new:--domain | new:--namespace | values:--hostname | values:--trusted-host | manifests:--hostname | logs:--since | logs:--tail | services:--since | services:--tail | dns:--ip | dns:--ttl | garage:--address | garage:--port | solr:--address | solr:--port) COMPREPLY=(); return ;;
       *)
         case "${cmd}" in
           deploy) words="${deployable} --all --no-build --site-dir --site-config" ;;
@@ -2451,7 +2586,7 @@ _kate() {
             # the site first, then the component
             if [ "${COMP_CWORD}" -eq 2 ]; then words="${sites} -f --since --tail"
             else words="typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage -f --since --tail"; fi ;;
-          values) words="--hostname --node-ips" ;;
+          values) words="--hostname --node-ips --trusted-host" ;;
           manifests) words="--hostname --issuer --node-ips" ;;
           autocomplete) words="bash zsh --print" ;;
           *) words="" ;;
@@ -2502,7 +2637,7 @@ _kate() {
     new:--from) compadd -a sites; return ;;
     deploy:--site-config) _files; return ;;
     manifests:--issuer) compadd letsencrypt letsencrypt-staging; return ;;
-    new:--domain|new:--namespace|values:--hostname|manifests:--hostname|logs:--since|logs:--tail|services:--since|services:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port|solr:--address|solr:--port) _message 'value'; return ;;
+    new:--domain|new:--namespace|values:--hostname|values:--trusted-host|manifests:--hostname|logs:--since|logs:--tail|services:--since|services:--tail|dns:--ip|dns:--ttl|garage:--address|garage:--port|solr:--address|solr:--port) _message 'value'; return ;;
   esac
   case "${cmd}" in
     deploy) compadd -- ${sites:#kate}; compadd -- --all --no-build --site-dir --site-config ;;
@@ -2527,7 +2662,7 @@ _kate() {
       if (( CURRENT == 3 )); then compadd -a sites
       else compadd typo3 frontend backend messenger scheduler mercure migrations mariadb valkey valkey-cache garage; fi
       compadd -- -f --since --tail ;;
-    values) compadd -- --hostname --node-ips ;;
+    values) compadd -- --hostname --node-ips --trusted-host ;;
     manifests) compadd -- --hostname --issuer --node-ips ;;
     autocomplete) compadd bash zsh; compadd -- --print ;;
   esac

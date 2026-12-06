@@ -4,7 +4,9 @@
 //  - DDEV web container: development settings below, settings.php from `typo3 setup`
 //  - everywhere else (the image in k3s, staging, production): kubernetes.php,
 //    configured entirely through environment variables
-if (getenv('IS_DDEV_PROJECT') === 'true') {
+// Never in a pod (Kubernetes sets KUBERNETES_SERVICE_HOST there): a stray
+// IS_DDEV_PROJECT must not switch the cluster's settings off
+if (getenv('IS_DDEV_PROJECT') === 'true' && getenv('KUBERNETES_SERVICE_HOST') === false) {
     $GLOBALS['TYPO3_CONF_VARS'] = array_replace_recursive(
         $GLOBALS['TYPO3_CONF_VARS'],
         [

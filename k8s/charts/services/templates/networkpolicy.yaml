@@ -1,5 +1,8 @@
 {{- if .Values.solr.enabled }}
-# Only the sites' TYPO3 pods may use Solr (it has no login)
+# Only the sites' TYPO3 pods may use Solr (it has no login). Solr itself
+# connects to nothing: standalone mode needs no egress, and with remote
+# streaming on (EXT:solr needs it) a request must not make it fetch URLs
+# inside the cluster or outside.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -12,6 +15,7 @@ spec:
       {{- include "services.selectorLabels" (dict "ctx" . "name" "solr") | nindent 6 }}
   policyTypes:
     - Ingress
+    - Egress
   ingress:
     - from:
         - namespaceSelector:
@@ -23,6 +27,7 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.solr.port }}
+  egress: []
 {{- end }}
 {{- if .Values.keycloak.enabled }}
 ---

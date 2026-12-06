@@ -50,7 +50,7 @@ WORKDIR /src/projects/${PROJECT}
 RUN test -n "${PROJECT}" && test -f composer.json \
         || { echo "Build with --build-arg PROJECT=<name of a folder in projects/>" >&2; exit 1; } \
     # config/system/ is shared (e.g. a DDEV one is replaced), except the site's
-    # own additional.php: its settings, with kubernetes.php added at its end (below)
+    # own additional.php: its settings, followed by kubernetes.php (below)
     && if [ -e config/system ]; then \
          find config/system -mindepth 1 -maxdepth 1 ! -name additional.php \
            -exec echo "projects/${PROJECT}/{} is replaced by the shared config/system/" \; -exec rm -rf {} + >&2; \
@@ -63,7 +63,8 @@ RUN --mount=type=secret,id=composer_auth,required=false \
     composer install --no-dev --no-interaction --no-progress --no-scripts --prefer-dist --no-autoloader
 
 # Shared by all projects: the cluster glue in config/system and the settings.
-# A site's own additional.php stays and requires kubernetes.php at its end.
+# A site's own additional.php stays (as additional.site.php) and kubernetes.php
+# runs after it.
 COPY config/system/ /src/config-system/
 COPY docker/settings.php docker/prepare-settings.php docker/prepare-additional.php docker/
 RUN mkdir -p config/system \
@@ -71,15 +72,18 @@ RUN mkdir -p config/system \
          rm /src/config-system/additional.php && php docker/prepare-additional.php config/system/additional.php; \
        fi \
     && cp -a /src/config-system/. config/system/ && rm -rf /src/config-system \
-    && php -l config/system/additional.php >/dev/null
+    && php -l config/system/additional.php >/dev/null \
+    && if [ -f config/system/additional.site.php ]; then php -l config/system/additional.site.php >/dev/null; fi
 # (the TYPO3 Composer plugins run on dump-autoload and publish extension assets)
 RUN composer dump-autoload --no-dev --optimize --classmap-authoritative \
     # the environment-free settings.php (the DDEV one never enters the build context)
     && cp docker/settings.php config/system/settings.php \
     # typo3-kate: bring settings.php up to date, so TYPO3 never writes it at runtime
     && TYPO3_ENCRYPTION_KEY=build-only php docker/prepare-settings.php \
-    # nothing environment-specific may end up in the image
-    && rm -rf var/* public/typo3temp/* public/fileadmin/* .env* docker/ \
+    # nothing environment-specific may end up in the image: no logins
+    # (auth.json was only for composer install above), dumps or settings of the deploy
+    && rm -rf var/* public/typo3temp/* public/fileadmin/* .env* auth.json kate.yaml docker/ \
+              .git .ddev node_modules ./*.sql ./*.sql.gz \
     && mkdir -p var public/typo3temp public/fileadmin \
     && mv /src/projects/${PROJECT} /app.new && rm -rf /app /src && mv /app.new /app
 WORKDIR /app

@@ -50,7 +50,7 @@ keycloak:
 
 `./kate deploy` starts a service the first time a site needs it, and updates it when `kate-global.yaml` changed (e.g. `solr.version`). It never stops one. Without `kate-global.yaml`, e.g. in CI, it keeps the settings the cluster has.
 
-To stop using a service, set `enabled: false` in the site (or remove the block) and deploy again. The site no longer gets the variables, but its cores and realms stay; `./kate deploy` reminds you each time. `./kate remove <site>` deletes them.
+To stop using a service, set `enabled: false` in the site (or remove the block) and deploy again. The site no longer gets the variables, but its cores and realms stay; `./kate deploy` reminds you each time. `./kate remove <site>` deletes them. If the service is off or doesn't answer at that moment, they stay marked as removed (`./kate services` shows them) and are deleted as soon as it runs again, before any site can get the same core or realm name.
 
 Remove the TYPO3 side too, or switch it off, before you switch a service off for a site. For example, EXT:solr would otherwise still try to reach Solr, and TYPO3 would still send logins to Keycloak.
 
@@ -113,7 +113,9 @@ Solr runs in standalone ("user-managed") mode in either version, as in DDEV.
 
 After the site's Helm release is rolled out, `./kate deploy` does what `ddev solrctl apply` does locally:
 
-1. It takes `solr.xml`, `typo3lib` and every configset named in the cores file from a TYPO3 pod of the **new image**, and copies them into Solr's volume (`/var/solr/data`). Only what changed is copied: kate keeps a checksum of each in `/var/solr/data/.kate/`. Configsets are shared by name: sites with the same EXT:solr version use the same one.
+1. It takes `solr.xml`, `typo3lib` and every configset named in the cores file from a TYPO3 pod of the **new image**, and copies them into Solr's volume (`/var/solr/data`). Only what changed is copied: kate keeps a checksum of each in `/var/solr/data/.kate/`. Each site gets its own copy of a configset, `configsets/<namespace>_<name>`, so sites never replace each other's.
+
+   `solr.xml` and `typo3lib` exist only once in Solr. They come from the first site that brings them and follow that site's deploys (`./kate services` shows which). A site whose files differ, because it has another EXT:solr version, gets a warning and Solr keeps what it has: **use the same EXT:solr version in every site.** When that first site has no cores left or is removed, the next site that deploys takes over.
 2. **Solr restarts only for a new `solr.xml` or `typo3lib`**, which means the first deploy and EXT:solr updates. The restart takes search away from **every** site for a moment. A changed configset doesn't restart it.
 3. It creates every core from the file that doesn't exist yet (`CREATE` with the configset and the schema). It reloads (`RELOAD`) the site's existing cores whose configset changed.
 4. A core that still points at an older configset (e.g. `ext_solr_13_0_0` after an update to EXT:solr 13.1) is moved to the configset from the file. That needs the restart, and the core needs a reindex afterwards.
@@ -166,7 +168,9 @@ Also add the site set and the scheduler tasks EXT:solr needs, as its [documentat
 
 ### Admin UI
 
-Solr has no login, so it isn't exposed: a NetworkPolicy lets only the sites' TYPO3 pods reach it. Every site could therefore read and write the other sites' cores; keep that in mind before you put sites of different owners on one cluster. `./kate solr` opens the admin UI through a port-forward for as long as it runs:
+Solr has no login, so it isn't exposed: a NetworkPolicy lets only the sites' TYPO3 pods reach it, and Solr itself may connect to nothing.
+
+**The sites on one Solr have to trust each other.** Every site's TYPO3 can read, change and delete the other sites' cores, and the library in `typo3lib` is code that runs inside Solr for all of them. Core names and configsets being a site's own keeps sites from getting in each other's way by accident; it doesn't keep them apart. Sites of different owners that must not see each other's data need clusters of their own. `./kate solr` opens the admin UI through a port-forward for as long as it runs:
 
 ```sh
 ./kate solr                                   # http://127.0.0.1:38983/solr/
