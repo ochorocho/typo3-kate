@@ -18,6 +18,7 @@
 #   ./kate services [--org <org>] [up [--solr] [--keycloak] | off solr|keycloak | logs <service>]
 #              the Solr and Keycloak of an organisation, shared by its sites
 #   ./kate solr [--org <org>] [--address <ip>] [--port <n>]  that Solr's admin UI
+#   ./kate org kubeconfig <org> [--rotate]     deploy credentials for one organisation only
 #   ./kate logs [<site>] [<component>] [-f] [--since 1h] [--tail 100]
 #   ./kate certificates                        the saved certificate copies
 #   ./kate reprocess [<site>]                  make every processed image again
@@ -136,6 +137,7 @@ organisations_known() {
 organisation_pick() {
   local known
   if [ -n "${1:-}" ]; then organisation_set "$1"; return; fi
+  if [ -n "${DEPLOYER_ORG}" ]; then organisation_set "${DEPLOYER_ORG}"; return; fi
   known="$(organisations_known)"
   # shellcheck disable=SC2086 # one organisation per line
   case "$(grep -c . <<<"${known}" || true)" in
@@ -327,6 +329,7 @@ connect() {
   local infra
   infra="$(infra_dir)"
   export KUBECONFIG="${KUBECONFIG:-${infra}/kubeconfig}"
+  KUBECONFIG_CLUSTER="${KUBECONFIG}"   # the file itself, also when a tunnel replaces it below
   [ -f "${KUBECONFIG}" ] \
     || fail "no kubeconfig at ${KUBECONFIG}: run tofu apply in kate-infrastructure, set infrastructure: in ./kate-global.yaml to its checkout, or set KUBECONFIG"
   [ -n "${REGISTRY:-}" ] || need tofu
@@ -339,7 +342,10 @@ connect() {
   # macOS may block kubectl/helm from the VM subnet (Local Network privacy)
   # while ssh is allowed. Then talk to the API through an SSH tunnel on
   # localhost; the k3s API certificate is valid for 127.0.0.1.
-  kubectl get --raw /readyz >/dev/null 2>&1 && return
+  if kubectl get --raw /readyz >/dev/null 2>&1; then
+    deployer_detect
+    return
+  fi
   note "API not reachable directly, using an SSH tunnel to ${MASTER_IP}"
   local port="" candidate
   # The first free local port, so several deploys can run at the same time
@@ -356,6 +362,60 @@ connect() {
   sed "s#https://${MASTER_IP}:6443#https://127.0.0.1:${port}#" "${KUBECONFIG}" > "${WORK_DIR}/kubeconfig"
   export KUBECONFIG="${WORK_DIR}/kubeconfig"
   kubectl get --raw /readyz >/dev/null || fail "cluster not reachable, also not through SSH"
+  deployer_detect
+}
+
+# --- deploy credentials of one organisation -----------------------------------------
+# ./kate org kubeconfig <organisation> makes a kubeconfig for the
+# organisation's "deployer" ServiceAccount (k8s/organisations/deployer.yaml):
+# it works in that organisation's namespaces and nowhere else. With it, ./kate
+# leaves to the cluster admin what reaches beyond the organisation: the
+# wildcard certificate, the in-cluster DNS rule of an imgproxy site, deleting
+# NFS volumes.
+# DEPLOYER_ORG: the organisation of the credentials in use; empty for the admin
+DEPLOYER_ORG=""
+KUBECONFIG_CLUSTER=""
+deployer_detect() {
+  local user ns
+  DEPLOYER_ORG=""
+  user="$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}' 2>/dev/null || true)"
+  [[ "${user}" == system:serviceaccount:*:deployer ]] || return 0
+  ns="${user#system:serviceaccount:}"
+  ns="${ns%:deployer}"
+  if [ "${ns}" = kate-services ]; then DEPLOYER_ORG=default
+  elif [[ "${ns}" == org-* ]]; then DEPLOYER_ORG="${ns#org-}"
+  fi
+}
+# deployer_bind <namespace>: as a deployer, bind yourself into a namespace of
+# your organisation (the admission policy allows exactly that). 0 = bound
+deployer_bind() {
+  [ -n "${DEPLOYER_ORG}" ] || return 0
+  local out
+  out="$(kubectl create -f - 2>&1 <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kate-deployer
+  namespace: $1
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kate-org-namespace
+subjects:
+  - kind: ServiceAccount
+    name: deployer
+    namespace: ${SERVICES_NAMESPACE}
+YAML
+  )" || grep -q AlreadyExists <<<"${out}" || { note "${out}"; return 1; }
+}
+# services_namespace_ensure: the organisation's services namespace exists
+# (pod security enforced, like every namespace of an organisation)
+services_namespace_ensure() {
+  kubectl get namespace "${SERVICES_NAMESPACE}" >/dev/null 2>&1 && return 0
+  kubectl create namespace "${SERVICES_NAMESPACE}" --dry-run=client -o json \
+    | jq --arg o "${ORGANISATION}" '.metadata.labels = {"typo3-kate/organisation": $o, "pod-security.kubernetes.io/enforce": "baseline"}
+        | .metadata.annotations = {"typo3-kate/organisation": $o}' \
+    | kubectl create -f - >/dev/null
 }
 
 k() { kubectl -n "${NAMESPACE}" "$@"; }
@@ -605,6 +665,8 @@ cmd_deploy() {
   fi
 
   connect
+  [ -z "${DEPLOYER_ORG}" ] || [ "${DEPLOYER_ORG}" = "${ORGANISATION}" ] \
+    || fail "these credentials deploy sites of organisation ${DEPLOYER_ORG}; ${PROJECT} is in ${ORGANISATION} (organisation: in ${SITE_FILE})"
   wildcard_from_cluster
   local image="${REGISTRY}/${PROJECT}" site_url="https://${DOMAIN:-${MASTER_IP}}"
 
@@ -648,6 +710,10 @@ cmd_deploy() {
     taken="$(jq -r '.[] | select(.nodeIPs) | "\(.project) (namespace \(.ns))"' <<<"${others}")"
     [ -z "${taken}" ] || fail "only one site can answer on the node IPs and ${taken} does: give ${SITE_FILE} a domain"
   fi
+  # With an organisation's credentials: into the namespace first (only one
+  # labelled as the organisation's lets them in)
+  [ -z "${existing}" ] || deployer_bind "${NAMESPACE}" \
+    || fail "namespace ${NAMESPACE} is not one of organisation ${ORGANISATION} yet: the cluster admin deploys ${PROJECT} once with organisation: ${ORGANISATION}, after that these credentials can"
   # No organisation's Keycloak has this domain
   if [ -n "${DOMAIN}" ]; then
     taken="$(kubectl get namespaces -o json | jq -r --arg d "${DOMAIN}" \
@@ -706,8 +772,10 @@ cmd_deploy() {
   kubectl create namespace "${NAMESPACE}" --dry-run=client -o json \
     | jq --arg p "${PROJECT}" --arg d "${DOMAIN}" --arg o "${ORGANISATION}" '
         .metadata.annotations = {"typo3-kate/project": $p, "typo3-kate/domain": $d, "typo3-kate/organisation": $o}
-        | .metadata.labels["typo3-kate/site"] = "true" | .metadata.labels["typo3-kate/organisation"] = $o' \
+        | .metadata.labels["typo3-kate/site"] = "true" | .metadata.labels["typo3-kate/organisation"] = $o
+        | .metadata.labels["pod-security.kubernetes.io/enforce"] = "baseline"' \
     | kubectl apply -f - >/dev/null
+  deployer_bind "${NAMESPACE}" || fail "these credentials can't work in namespace ${NAMESPACE}"
   if [ "${NODE_IPS}" = true ]; then
     # may attach to public-gateway's https listener, which answers on the node IPs
     kubectl label namespace "${NAMESPACE}" gateway-access=public --overwrite >/dev/null
@@ -771,9 +839,7 @@ cmd_deploy() {
       local wildcard_provider="${WILDCARD_PROVIDER:-$(dns_default)}"
       dns_provider_check "${wildcard_provider}" "acme.wildcard.provider"
       route_args+=(--hostname "${DOMAIN}" --certificate-ref gateway-system/wildcard-tls)
-      restore_certificate gateway-system wildcard-tls "*.${wildcard}" "${issuer}" "wildcard.${wildcard}" \
-        || warn_new_production "${issuer}" gateway-system wildcard-tls "*.${wildcard}" "acme.wildcard.environment in ./kate-global.yaml"
-      wildcard_manifests "${wildcard}" "${issuer}" "${wildcard_provider}" | kubectl apply -f - >/dev/null
+      wildcard_ensure "${wildcard}" "${issuer}" "${wildcard_provider}"
       grant_manifest "${NAMESPACE}" | kubectl apply -f - >/dev/null
     else
       issuer="$(issuer_for "${ACME_ENVIRONMENT}")"
@@ -800,7 +866,7 @@ cmd_deploy() {
       save_certificate "${NAMESPACE}" site-tls "${DOMAIN}"
       k delete certificate site >/dev/null
       k delete secret site-tls --ignore-not-found >/dev/null
-      note "The site now uses *.${wildcard}; its own certificate is saved in ${CERT_DIR} and the namespace ${CERT_NAMESPACE}"
+      note "The site now uses *.${wildcard}; its own certificate is saved in ${CERT_DIR} and the namespace $(cert_copy_namespace "${DOMAIN}")"
     fi
   elif [ -n "${DOMAIN}" ]; then
     wait_for "Let's Encrypt certificate for ${DOMAIN} (DNS-01, a few minutes the first time)" \
@@ -1130,6 +1196,7 @@ services_up() {
   # The namespace is the organisation's, like its sites'
   kubectl create namespace "${SERVICES_NAMESPACE}" --dry-run=client -o json \
     | jq --arg o "${ORGANISATION}" --arg d "${KEYCLOAK_DOMAIN}" '.metadata.labels["typo3-kate/organisation"] = $o
+        | .metadata.labels["pod-security.kubernetes.io/enforce"] = "baseline"
         | .metadata.annotations = {"typo3-kate/organisation": $o, "typo3-kate/keycloak-domain": $d}' \
     | kubectl apply -f - >/dev/null
   if [ "${KEYCLOAK_ON}" = true ]; then
@@ -1193,9 +1260,7 @@ keycloak_routing() {
     provider="${WILDCARD_PROVIDER:-$(dns_default)}"
     dns_provider_check "${provider}" "acme.wildcard.provider"
     args=(--hostname "${domain}" --certificate-ref gateway-system/wildcard-tls)
-    restore_certificate gateway-system wildcard-tls "*.${wildcard}" "${issuer}" "wildcard.${wildcard}" \
-      || warn_new_production "${issuer}" gateway-system wildcard-tls "*.${wildcard}" "acme.wildcard.environment in ./kate-global.yaml"
-    wildcard_manifests "${wildcard}" "${issuer}" "${provider}" | kubectl apply -f - >/dev/null
+    wildcard_ensure "${wildcard}" "${issuer}" "${provider}"
     grant_manifest "${SERVICES_NAMESPACE}" | kubectl apply -f - >/dev/null
   else
     issuer="$(issuer_for "${KEYCLOAK_ENVIRONMENT}")"
@@ -1478,14 +1543,20 @@ solr_sync() {
 # restores it into a fresh namespace. cert-manager then sees a matching, valid
 # certificate (same domain, same issuer) and orders nothing. Two copies:
 #  - on this machine (CERT_DIR): survives a rebuilt cluster
-#  - in the cluster (namespace CERT_NAMESPACE): reaches every machine that
+#  - in the cluster (cert_copy_namespace): reaches every machine that
 #    deploys, e.g. CI jobs, which start without the first
 CERT_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/typo3-kate/certificates"
 CERT_NAMESPACE=typo3-kate-certificates
 # cert_file <name> <issuer>: the copy of a site's certificate (<name> = its
 # domain) or of the wildcard one (<name> = wildcard.<domain>)
 cert_file() { echo "${CERT_DIR}/$1.$2.json"; }
-# cert_secret <name> <issuer>: the name of its copy in CERT_NAMESPACE
+# cert_copy_namespace <name>: where its copy is in the cluster. A site's is
+# with its organisation's services, where that organisation's credentials
+# reach it and no other's; "default" and the wildcard one keep CERT_NAMESPACE.
+cert_copy_namespace() {
+  if [[ "$1" == wildcard.* ]] || [ "${ORGANISATION}" = default ]; then echo "${CERT_NAMESPACE}"; else echo "${SERVICES_NAMESPACE}"; fi
+}
+# cert_secret <name> <issuer>: the name of its copy there
 cert_secret() { printf 'copy.%s.%s' "$1" "$2" | tr '[:upper:]' '[:lower:]'; }
 
 # save_certificate <namespace> <secret> <name>: copy the Secret (with the
@@ -1503,8 +1574,16 @@ save_certificate() {
         annotations: ((.metadata.annotations // {}) | with_entries(select(.key | startswith("cert-manager.io/"))))}}' \
       <<<"${json}" > "${file}")
   # The same JSON as data, so both copies restore the same way
-  kubectl create namespace "${CERT_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl -n "${CERT_NAMESPACE}" create secret generic "$(cert_secret "${name}" "${issuer}")" \
+  local copies
+  copies="$(cert_copy_namespace "${name}")"
+  if [ "${copies}" = "${CERT_NAMESPACE}" ]; then
+    # the cluster admin's namespace: an organisation's credentials don't reach it
+    [ -z "${DEPLOYER_ORG}" ] || return 0
+    kubectl create namespace "${CERT_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  else
+    services_namespace_ensure
+  fi
+  kubectl -n "${copies}" create secret generic "$(cert_secret "${name}" "${issuer}")" \
       --from-file=copy.json="${file}" --dry-run=client -o json \
     | jq '.metadata.labels["typo3-kate/certificate-copy"] = "true"' \
     | kubectl apply -f - >/dev/null
@@ -1514,7 +1593,7 @@ save_certificate() {
 # the cluster's, then this machine's (a path per line)
 certificate_copies() {
   local copy="${WORK_DIR}/copy.$1.$2.json"
-  if kubectl -n "${CERT_NAMESPACE}" get secret "$(cert_secret "$1" "$2")" -o json 2>/dev/null \
+  if kubectl -n "$(cert_copy_namespace "$1")" get secret "$(cert_secret "$1" "$2")" -o json 2>/dev/null \
       | jq -er '.data["copy.json"]' 2>/dev/null | base64 -d > "${copy}" 2>/dev/null && [ -s "${copy}" ]; then
     echo "${copy}"
   fi
@@ -1622,6 +1701,21 @@ wildcard_for() {
   local label="${1%".${WILDCARD_DOMAIN}"}"
   [[ "${label}" != *.* ]] && [ -n "${label}" ] && echo "${WILDCARD_DOMAIN}"
   return 0
+}
+
+# wildcard_ensure <wildcard domain> <issuer> <dns provider>: the certificate
+# *.<domain> in gateway-system, restored from a saved copy if there is one.
+# It is every organisation's, so only the cluster admin creates or changes it;
+# an organisation's credentials need it to be there.
+wildcard_ensure() {
+  if [ -n "${DEPLOYER_ORG}" ]; then
+    kubectl -n gateway-system get certificate wildcard >/dev/null 2>&1 \
+      || fail "the wildcard certificate *.$1 isn't there yet and these credentials can't create it: the cluster admin deploys a site under *.$1 once"
+    return 0
+  fi
+  restore_certificate gateway-system wildcard-tls "*.$1" "$2" "wildcard.$1" \
+    || warn_new_production "$2" gateway-system wildcard-tls "*.$1" "acme.wildcard.environment in ./kate-global.yaml"
+  wildcard_manifests "$1" "$2" "$3" | kubectl apply -f - >/dev/null
 }
 
 wildcard_manifests() {   # <wildcard domain> <issuer> <dns provider>
@@ -2012,6 +2106,10 @@ cmd_status() {
   local rows=() p state cert pods garage services
   for p in $(list_projects); do
     load_project "${p}"
+    if [ -n "${DEPLOYER_ORG}" ] && [ "${DEPLOYER_ORG}" != "${ORGANISATION}" ]; then
+      rows+=("${PROJECT},${ORGANISATION},${NAMESPACE},${DOMAIN:-node IPs},not these credentials' organisation,-,-,-,-")
+      continue
+    fi
     if ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
       rows+=("${PROJECT},${ORGANISATION},${NAMESPACE},${DOMAIN:-node IPs},not deployed,-,-,-,-")
       continue
@@ -2052,6 +2150,12 @@ coredns_set() {   # <namespace> <domain>
   local key rule
   key="$(coredns_key "$1")"
   rule="rewrite name exact $2 traefik.kube-system.svc.cluster.local"
+  if [ -n "${DEPLOYER_ORG}" ]; then
+    # A rule applies to the whole cluster: an organisation's credentials only read it
+    [ "$(kubectl -n kube-system get configmap coredns-custom -o json 2>/dev/null | jq -r --arg k "${key}" '.data[$k] // ""' || true)" = "${rule}" ] \
+      || fail "imgproxy needs the in-cluster DNS rule for $2, which only the cluster admin can set: the admin deploys ${PROJECT} once, after that these credentials can"
+    return 0
+  fi
   if kubectl -n kube-system get configmap coredns-custom >/dev/null 2>&1; then
     kubectl -n kube-system patch configmap coredns-custom --type merge \
       -p "$(jq -nc --arg k "${key}" --arg v "${rule}" '{data: {($k): $v}}')" >/dev/null
@@ -2065,6 +2169,10 @@ coredns_unset() {   # <namespace>
   key="$(coredns_key "$1")"
   kubectl -n kube-system get configmap coredns-custom -o json 2>/dev/null \
     | jq -e --arg k "${key}" '.data[$k] != null' >/dev/null 2>&1 || return 0
+  if [ -n "${DEPLOYER_ORG}" ]; then
+    note "The in-cluster DNS rule ${key} (imgproxy) stays: only the cluster admin can remove it from kube-system/coredns-custom"
+    return 0
+  fi
   kubectl -n kube-system patch configmap coredns-custom --type json \
     -p "$(jq -nc --arg k "${key}" '[{op: "remove", path: ("/data/" + $k)}]')" >/dev/null
 }
@@ -2376,6 +2484,109 @@ cmd_services() {
   esac
 }
 
+# --- org: deploy credentials of an organisation ---------------------------------------
+# ./kate org kubeconfig <organisation> [--rotate]: as the cluster admin, the
+# kubeconfig of the organisation's deployer, on stdout. Creates what it needs
+# first: the roles and admission policies (k8s/organisations/), the services
+# namespace, the ServiceAccount "deployer" there with a token, its bindings.
+# --rotate replaces the token: the kubeconfig from before stops working.
+cmd_org() {
+  local usage="Usage: ./kate org kubeconfig <organisation> [--rotate]"
+  [ "${1:-}" = kubeconfig ] || fail "${usage}"
+  shift
+  local org="" rotate=false
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --rotate) rotate=true ;;
+      -*) fail "${usage}" ;;
+      *) [ -z "${org}" ] || fail "${usage}"; org="$1" ;;
+    esac
+    shift
+  done
+  [ -n "${org}" ] || fail "${usage}"
+  need kubectl jq yq
+  connect
+  { [ -z "${DEPLOYER_ORG}" ] && kubectl auth can-i '*' '*' --all-namespaces -q 2>/dev/null; } \
+    || fail "./kate org needs the cluster admin's kubeconfig"
+  organisation_set "${org}"
+
+  step "Deploy credentials of organisation ${ORGANISATION} (namespace ${SERVICES_NAMESPACE})"
+  kubectl apply -f "${ROOT}/k8s/organisations/" >/dev/null
+  services_namespace_ensure
+  # also a namespace from before: the organisation's, with pod security
+  kubectl label namespace "${SERVICES_NAMESPACE}" --overwrite \
+    typo3-kate/organisation="${ORGANISATION}" pod-security.kubernetes.io/enforce=baseline >/dev/null
+  kubectl annotate namespace "${SERVICES_NAMESPACE}" --overwrite typo3-kate/organisation="${ORGANISATION}" >/dev/null
+  [ "${rotate}" = false ] || ks delete secret deployer-token --ignore-not-found >/dev/null
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: deployer
+  namespace: ${SERVICES_NAMESPACE}
+---
+# Its token, valid until this Secret is deleted (./kate org kubeconfig --rotate)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: deployer-token
+  namespace: ${SERVICES_NAMESPACE}
+  annotations:
+    kubernetes.io/service-account.name: deployer
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kate-org-deployer-${ORGANISATION}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: kate-org-deployer}
+subjects: [{kind: ServiceAccount, name: deployer, namespace: ${SERVICES_NAMESPACE}}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kate-deployer
+  namespace: ${SERVICES_NAMESPACE}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: kate-org-namespace}
+subjects: [{kind: ServiceAccount, name: deployer, namespace: ${SERVICES_NAMESPACE}}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kate-deployer-${ORGANISATION}
+  namespace: gateway-system
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kate-org-gateway}
+subjects: [{kind: ServiceAccount, name: deployer, namespace: ${SERVICES_NAMESPACE}}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kate-deployer-${ORGANISATION}
+  namespace: kube-system
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kate-org-dns}
+subjects: [{kind: ServiceAccount, name: deployer, namespace: ${SERVICES_NAMESPACE}}]
+YAML
+  local _ token=""
+  for _ in $(seq 1 15); do
+    token="$(ks get secret deployer-token -o jsonpath='{.data.token}' 2>/dev/null | base64 -d || true)"
+    [ -z "${token}" ] || break
+    sleep 1
+  done
+  [ -n "${token}" ] || fail "no token for the deployer yet: kubectl -n ${SERVICES_NAMESPACE} describe secret deployer-token"
+  local server ca
+  server="$(kubectl --kubeconfig "${KUBECONFIG_CLUSTER}" config view --raw --minify -o jsonpath='{.clusters[0].cluster.server}')"
+  ca="$(kubectl --kubeconfig "${KUBECONFIG_CLUSTER}" config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')"
+  note "For the organisation's pipelines (KUBECONFIG). It works in the namespaces of ${ORGANISATION} and nowhere else."
+  note "A site that exists already joins the organisation by one deploy of the cluster admin with organisation: ${ORGANISATION} in its kate.yaml."
+  # stdout, so ./kate org kubeconfig <organisation> > file works; the token never passes a command line
+  SERVER="${server}" CA="${ca}" TOKEN="${token}" NAME="kate-${ORGANISATION}" yq -n '
+    .apiVersion = "v1" | .kind = "Config" |
+    .clusters = [{"name": strenv(NAME), "cluster": {"server": strenv(SERVER), "certificate-authority-data": strenv(CA)}}] |
+    .users = [{"name": "deployer", "user": {"token": strenv(TOKEN)}}] |
+    .contexts = [{"name": strenv(NAME), "context": {"cluster": strenv(NAME), "user": "deployer"}}] |
+    .current-context = strenv(NAME)'
+}
+
 # composer_auth: logins for private Composer repositories, as JSON: COMPOSER_AUTH
 # (e.g. a CI variable), else this machine's auth.json; empty when there is none
 composer_auth() {
@@ -2598,10 +2809,13 @@ cmd_remove() {
 
   local retained
   retained="$(awk '$2 == "Retain" {print $1}' <<<"${pvs}")"
+  # PersistentVolumes belong to the cluster: an organisation's credentials leave them
+  [ -z "${DEPLOYER_ORG}" ] || [ "${delete_volumes}" != true ] \
+    || fail "--delete-volumes needs the cluster admin's kubeconfig: these credentials can't delete volumes"
   # Default no: asked on a terminal (unless --yes), kept otherwise
   if [ -z "${delete_volumes}" ]; then
     delete_volumes=false
-    if [ -n "${retained}" ] && [ "${yes}" = false ] && interactive; then
+    if [ -n "${retained}" ] && [ "${yes}" = false ] && [ -z "${DEPLOYER_ORG}" ] && interactive; then
       gum confirm --default=false \
         "Also delete the retained volumes (fileadmin and typo3temp assets on the NFS server)?" \
         && delete_volumes=true
@@ -2646,7 +2860,7 @@ cmd_remove() {
   coredns_unset "${NAMESPACE}"
   if [ -n "${site_domain}" ] && kubectl -n "${NAMESPACE}" get secret site-tls >/dev/null 2>&1; then
     save_certificate "${NAMESPACE}" site-tls "${site_domain}"
-    note "Certificate for ${site_domain} kept in ${CERT_DIR} and the namespace ${CERT_NAMESPACE}"
+    note "Certificate for ${site_domain} kept in ${CERT_DIR} and the namespace $(cert_copy_namespace "${site_domain}")"
   fi
 
   services_forget "${NAMESPACE}"
@@ -2663,6 +2877,10 @@ cmd_remove() {
     # The Retain volumes are Released now; their objects can go, the data stays
     while read -r name policy handle; do
       [ -n "${name}" ] && [ "${policy}" = Retain ] || continue
+      if [ -n "${DEPLOYER_ORG}" ]; then
+        note "volume ${name} stays (Released), with its data on the NFS server: ${handle}. The cluster admin removes it: kubectl delete pv ${name}"
+        continue
+      fi
       kubectl delete pv "${name}" --ignore-not-found >/dev/null
       note "data kept on the NFS server: ${handle}"
     done <<<"${pvs}"
@@ -2705,7 +2923,7 @@ _kate() {
     [ "${site}" = kate ] || deployable="${deployable} ${site}"
   done
   if [ "${COMP_CWORD}" -eq 1 ]; then
-    words="deploy new status logs password garage services solr certificates reprocess composer dns remove values manifests autocomplete help"
+    words="deploy new status logs password garage services solr org certificates reprocess composer dns remove values manifests autocomplete help"
   else
     case "${cmd}:${prev}" in
       new:--acme) words="staging production" ;;
@@ -2722,6 +2940,7 @@ _kate() {
           password) words="${sites} --copy --keycloak --org" ;;
           garage) words="${sites} --address --port --copy" ;;
           solr) words="--org --address --port" ;;
+          org) words="kubeconfig --rotate" ;;
           services)
             case "${COMP_WORDS[2]:-}" in
               up) words="--solr --keycloak --org" ;;
@@ -2769,6 +2988,7 @@ _kate() {
       'garage:the Garage web admin of a site'
       'services:the shared Solr and Keycloak'
       'solr:the shared Solr admin UI'
+      'org:deploy credentials for one organisation'
       'logs:what the pods of a site write'
       'certificates:the saved certificate copies'
       'reprocess:make every processed image of a site again'
@@ -2798,6 +3018,7 @@ _kate() {
     password) compadd -a sites; compadd -- --copy --keycloak --org ;;
     garage) compadd -a sites; compadd -- --address --port --copy ;;
     solr) compadd -- --org --address --port ;;
+    org) compadd kubeconfig; compadd -- --rotate ;;
     services)
       case "${words[3]}" in
         up) compadd -- --solr --keycloak --org ;;
@@ -2863,7 +3084,7 @@ cmd_autocomplete() {
 }
 
 # --- main ------------------------------------------------------------------------------
-usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 
 command="${1:-}"
 [ $# -eq 0 ] || shift
@@ -2879,6 +3100,7 @@ case "${command}" in
   password) cmd_password "$@" ;;
   garage) cmd_garage "$@" ;;
   services) cmd_services "$@" ;;
+  org) cmd_org "$@" ;;
   solr) cmd_solr "$@" ;;
   logs) cmd_logs "$@" ;;
   certificates) cmd_certificates "$@" ;;

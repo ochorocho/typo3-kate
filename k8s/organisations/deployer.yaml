@@ -1,0 +1,203 @@
+# Deploy credentials per organisation: what an organisation's "deployer"
+# ServiceAccount (in its services namespace, org-<name> or kate-services) may
+# do. Applied by ./kate org kubeconfig <organisation>, which also creates the
+# account and binds it.
+#
+# RBAC decides what it can read and write; the two admission policies decide
+# where its two cluster-wide rights apply:
+#  - it may create, change and delete namespaces: only its organisation's
+#  - it may bind itself into a namespace: only into those, only to
+#    kate-org-namespace
+# Everything in a namespace goes through that binding, so it reads and writes
+# nothing in another organisation's namespaces.
+---
+# In each of the organisation's namespaces (through a RoleBinding the deployer
+# creates): everything ./kate deploy, remove, logs, password and garage use.
+# No roles or bindings, no quotas.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kate-org-namespace
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, pods/exec, pods/portforward, services, endpoints, configmaps, secrets,
+                persistentvolumeclaims, serviceaccounts, events]
+    verbs: ["*"]
+  - apiGroups: [apps]
+    resources: [deployments, deployments/scale, statefulsets, statefulsets/scale, replicasets]
+    verbs: ["*"]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: ["*"]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies, ingresses]
+    verbs: ["*"]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: ["*"]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: ["*"]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways, httproutes, referencegrants]
+    verbs: ["*"]
+  - apiGroups: [cert-manager.io]
+    resources: [certificates, certificaterequests]
+    verbs: ["*"]
+  - apiGroups: [acme.cert-manager.io]
+    resources: [challenges, orders]
+    verbs: [get, list, watch]
+  - apiGroups: [k8s.mariadb.com]
+    resources: [mariadbs, databases, users, grants]
+    verbs: ["*"]
+---
+# Cluster-wide: namespaces (limited to its organisation's by the policy
+# below), binding itself into them, and reading what ./kate looks at (the
+# nodes' architecture and addresses, which volumes a namespace leaves behind)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kate-org-deployer
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [nodes, persistentvolumes]
+    verbs: [get, list]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [kate-org-namespace]
+    verbs: [bind]
+---
+# In gateway-system: a site under the wildcard certificate needs its
+# ReferenceGrant, and ./kate reads the certificate's state
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kate-org-gateway
+  namespace: gateway-system
+rules:
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [referencegrants]
+    verbs: [get, list, create, update, patch, delete]
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get, list, watch]
+---
+# In kube-system: read the in-cluster DNS rules of imgproxy sites (changing
+# them stays the cluster admin's: a rule applies to the whole cluster)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kate-org-dns
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [coredns-custom]
+    verbs: [get]
+---
+# A deployer creates, changes and deletes only namespaces of its organisation
+# (label typo3-kate/organisation), never a services namespace (those hold the
+# deployers' own tokens), and only with pod security enforced: a privileged
+# pod would own its node and with it every organisation's data.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kate-org-namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [namespaces]
+  matchConditions:
+    - name: deployers-only
+      expression: "request.userInfo.username.matches('^system:serviceaccount:(kate-services|org-[a-z0-9-]+):deployer$')"
+  variables:
+    - name: saNamespace
+      expression: "request.userInfo.username.split(':')[2]"
+    - name: organisation
+      expression: "variables.saNamespace == 'kate-services' ? 'default' : variables.saNamespace.substring(4)"
+  validations:
+    - expression: >-
+        object == null || (has(object.metadata.labels)
+        && 'typo3-kate/organisation' in object.metadata.labels
+        && object.metadata.labels['typo3-kate/organisation'] == variables.organisation)
+      message: "this deployer may only create or change namespaces labelled with its own organisation"
+    - expression: >-
+        oldObject == null || (has(oldObject.metadata.labels)
+        && 'typo3-kate/organisation' in oldObject.metadata.labels
+        && oldObject.metadata.labels['typo3-kate/organisation'] == variables.organisation)
+      message: "this namespace is not one of this deployer's organisation"
+    - expression: >-
+        request.operation != 'CREATE'
+        || !(object.metadata.name.startsWith('org-') || object.metadata.name.startsWith('kube-')
+        || object.metadata.name == 'kate-services')
+      message: "a deployer cannot create a services namespace: the cluster admin does (./kate org kubeconfig)"
+    - expression: >-
+        object == null || (has(object.metadata.labels)
+        && 'pod-security.kubernetes.io/enforce' in object.metadata.labels
+        && object.metadata.labels['pod-security.kubernetes.io/enforce'] in ['baseline', 'restricted'])
+      message: "an organisation's namespace needs pod-security.kubernetes.io/enforce: baseline or restricted"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kate-org-namespaces
+spec:
+  policyName: kate-org-namespaces
+  validationActions: [Deny]
+---
+# A deployer binds only itself, only to kate-org-namespace, only in a
+# namespace of its organisation
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kate-org-rolebindings
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [rolebindings]
+  matchConditions:
+    - name: deployers-only
+      expression: "request.userInfo.username.matches('^system:serviceaccount:(kate-services|org-[a-z0-9-]+):deployer$')"
+  variables:
+    - name: saNamespace
+      expression: "request.userInfo.username.split(':')[2]"
+    - name: organisation
+      expression: "variables.saNamespace == 'kate-services' ? 'default' : variables.saNamespace.substring(4)"
+  validations:
+    - expression: >-
+        has(namespaceObject.metadata.labels)
+        && 'typo3-kate/organisation' in namespaceObject.metadata.labels
+        && namespaceObject.metadata.labels['typo3-kate/organisation'] == variables.organisation
+      message: "this namespace is not one of this deployer's organisation"
+    - expression: "object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'kate-org-namespace'"
+      message: "a deployer may only bind kate-org-namespace"
+    - expression: >-
+        has(object.subjects) && object.subjects.size() == 1
+        && object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].name == 'deployer'
+        && object.subjects[0].namespace == variables.saNamespace
+      message: "a deployer may only bind itself"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kate-org-rolebindings
+spec:
+  policyName: kate-org-rolebindings
+  validationActions: [Deny]

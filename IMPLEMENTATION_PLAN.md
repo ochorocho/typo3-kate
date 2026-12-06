@@ -45,7 +45,7 @@ Design:
 **Goal**: `./kate org kubeconfig <org>`: a ServiceAccount in `org-<org>` whose kubeconfig can deploy and remove that organisation's apps and nothing else. One ValidatingAdmissionPolicy for all organisations: a request from `system:serviceaccounts:org-<org>` is only allowed in (or creating) a namespace labelled with that organisation.
 **Success Criteria**: with organisation A's kubeconfig, `./kate deploy` of an A site works; reading a Secret in B's namespace, or labelling a namespace as B's, is denied.
 **Tests**: live, with two organisations; `kubectl auth can-i` for both directions.
-**Status**: Not Started
+**Status**: Complete. Live: 24 access checks as the deployer of a test organisation (reads, namespaces, bindings, pod security) all as intended; a deploy with its kubeconfig ran through namespace, Secrets, platform, first install and the Helm release, and `./kate remove` worked with it. Not seen: the web pods serving (the cluster was full), a second organisation's deployer next to it, a site under the wildcard or with imgproxy.
 
 ## Stage 6: Docs and CI
 **Goal**: services guide rewritten around organisations, settings reference, GitLab CI guide with the per-organisation kubeconfig; CI renders two organisations.
