@@ -208,10 +208,13 @@ spec:
         && has(object.subjects) && object.subjects.size() == 1
         && object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].name == 'deployer'
         && object.subjects[0].namespace == variables.saNamespace
+    # A ServiceAccount subject without a namespace is the binding's own (as RBAC
+    # reads it); Helm charts often leave it out
     - name: appBinding
       expression: >-
         object.roleRef.kind == 'Role' && has(object.subjects) && object.subjects.size() > 0
-        && object.subjects.all(s, s.kind == 'ServiceAccount' && has(s.namespace) && s.namespace == object.metadata.namespace)
+        && object.subjects.all(s, s.kind == 'ServiceAccount'
+          && (!has(s.namespace) || s.namespace == '' || s.namespace == request.namespace))
   validations:
     - expression: >-
         has(namespaceObject.metadata.labels)
