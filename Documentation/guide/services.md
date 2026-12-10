@@ -187,12 +187,36 @@ Solr has no login, so it isn't exposed: a NetworkPolicy lets only the sites' TYP
 
 ### Realm names are the organisation's
 
-Each site has its own realms; there is no single sign-on across sites. A realm belongs to the site that created it, from a realm file or as its `keycloak.realm`. Another site with the same realm name stops at `./kate deploy` before anything changes.
+A realm belongs to the site that created it, from a realm file or as its `keycloak.realm`. Another site with the same realm name stops at `./kate deploy` before anything changes, and `./kate remove` deletes the site's realms.
+
+### One login for all apps: the organisation's realm
+
+The realm named like the organisation (`acme` for the organisation `acme`) is shared: every site of the organisation, and its other apps (such as Nextcloud), log in through it. A person has one account there, and with Keycloak's session one login is enough for all apps. This realm belongs to no site, so no deploy refuses it and `./kate remove` never deletes it.
+
+```yaml
+# projects/shop/kate.yaml
+organisation: acme
+keycloak:
+  enabled: true
+  import: .kate/keycloak            # acme-realm.json: "realm": "acme", the site's client and groups
+  realm: acme
+  access:
+    "https://shop.example.com/typo3/": typo3   # client id: group
+```
+
+A realm file for it holds what the site needs: its clients, groups and roles. The first deploy creates the realm from it. Every later deploy, of any site or app, adds the parts of its file the realm doesn't have yet (Keycloak's partial import, skipping what exists). **What exists is never changed**: change it in the admin console. Realm-wide settings (`sslRequired`, login with email, …) come from the file that created the realm, so keep them the same in every app's file.
+
+**Access by group, `keycloak.access`:** without it, every user of the realm can log in to every client. With `<client id>: <group>`, only the group's members, and those of its subgroups, get in. Everyone else sees "access denied" from Keycloak, even with a session from another app. On each deploy, `./kate deploy` makes sure of:
+
+- a client role `access` on the client, given to the group (the group is created if missing)
+- a browser flow `access-<client uuid>` for the client: the steps of Keycloak's `browser` flow (session, identity provider, form with OTP if the user set it up), then "deny access" for users without that role
+
+People get access by joining the group in the admin console. The users, their groups and the realm's mail settings stay in the console.
 
 ### What a deploy does
 
 - **Once, for the cluster:** Secret `keycloak` in `kate-services` with random database passwords and the admin login (`admin` and a random password), the MariaDB `keycloak-mariadb` with database and user `keycloak` (through mariadb-operator, `k8s/services/keycloak-mariadb.yaml`), the Gateway and certificate for `keycloak.domain`, and the Deployment `keycloak` with its route.
-- **For each site:** every realm file whose realm doesn't exist yet is created through Keycloak's admin CLI (`kcadm.sh`). **An existing realm is never changed**, even if its file changed: change it in the admin console. A new realm file is created on the next deploy, without restarting Keycloak.
+- **For each site:** every realm file whose realm doesn't exist yet is created through Keycloak's admin CLI (`kcadm.sh`). **An existing realm is never changed**, even if its file changed: change it in the admin console. The organisation's realm is the exception: missing groups, clients and roles from the file are added (see above). A new realm file is created on the next deploy, without restarting Keycloak. Then the access rules of `keycloak.access`.
 
 Keycloak runs in production mode (`start`). Its options:
 

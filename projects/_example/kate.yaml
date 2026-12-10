@@ -50,13 +50,17 @@ acme:
 
 # The cluster's shared Keycloak, on keycloak.domain of ./kate-global.yaml.
 # Each realm file (*.json) in the folder becomes a realm of this site, once;
-# realm names are unique in the cluster. TYPO3 gets KEYCLOAK_URL and
-# KEYCLOAK_INTERNAL_URL (and KEYCLOAK_REALM, KEYCLOAK_ISSUER with realm:).
-# Admin login: ./kate password --keycloak
+# realm names are unique in the organisation. The realm named like the
+# organisation is shared by all its sites and apps (one account for all):
+# a file for it adds the site's missing clients and groups. TYPO3 gets
+# KEYCLOAK_URL and KEYCLOAK_INTERNAL_URL (and KEYCLOAK_REALM, KEYCLOAK_ISSUER
+# with realm:). Admin login: ./kate password --keycloak
 # keycloak:
 #   enabled: false
 #   import: .ddev/keycloak/import         # relative to the site
 #   realm: demo                           # the realm TYPO3 logs in with
+#   access:                               # only these groups log in to these clients
+#     "https://example.com/typo3/": typo3
 
 # Garage's web admin (./kate garage <name>): with false, Garage doesn't open
 # its admin API (port 3903) at all. Switching restarts Garage.

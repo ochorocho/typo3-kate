@@ -276,6 +276,17 @@ load_project() {
   [ -z "${KEYCLOAK_REALM}" ] || [[ "${KEYCLOAK_REALM}" =~ ^[A-Za-z0-9._-]+$ ]] \
     || fail "keycloak.realm in ${SITE_FILE}: letters, digits and . _ - only"
   [ "${KEYCLOAK_REALM}" != master ] || fail "keycloak.realm in ${SITE_FILE}: the master realm belongs to Keycloak itself"
+  # keycloak.access: {<client id>: <group>}, only the group's members log in to the client
+  local access client group
+  access="$(yq -o json -I0 '.keycloak.access // {}' <<<"${SITE_SETTINGS:-"{}"}")"
+  jq -e 'type == "object" and all(.[]; type == "string")' <<<"${access}" >/dev/null \
+    || fail "keycloak.access in ${SITE_FILE}: client id: group, e.g. \"https://example.com/typo3/\": typo3"
+  KEYCLOAK_ACCESS="$(jq -r 'to_entries[] | "\(.key)\t\(.value)"' <<<"${access}")"
+  while IFS=$'\t' read -r client group; do
+    [ -n "${client}" ] || continue
+    [[ "${group}" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] \
+      || fail "keycloak.access in ${SITE_FILE}: group '${group}' of ${client}: a group path such as typo3 or apps/typo3"
+  done <<<"${KEYCLOAK_ACCESS}"
 }
 
 # solr_check: the cores file (format of ddev/ddev-typo3-solr) is there and
@@ -1206,7 +1217,7 @@ services_owner_check() {
   fi
   if [ "${KEYCLOAK}" = true ]; then
     while read -r name; do
-      [ -n "${name}" ] || continue
+      [ -n "${name}" ] && [ "${name}" != "${ORGANISATION}" ] || continue   # the organisation's realm is everyone's
       key="keycloak.realm.${name}"
       [ -z "$(owner "${key}")" ] || [ "$(owner "${key}")" = "${NAMESPACE}" ] || taken+=("Keycloak realm ${name} (site in namespace $(owner "${key}"))")
     done < <({ cut -d' ' -f1 <<<"${KEYCLOAK_REALMS}"; echo "${KEYCLOAK_REALM}"; } | sort -u)
@@ -1354,27 +1365,126 @@ keycloak_realm_delete() {
 
 # keycloak_realms: the site's realm files as realms, each created once (an
 # existing realm is never changed: edit it in the admin console). The realms
-# become the site's, and so does keycloak.realm.
+# become the site's, and so does keycloak.realm. Except the realm named like
+# the organisation: all its sites and apps share it (one account for all of
+# them), so it is nobody's, and a site's file for it only adds what is missing.
 keycloak_realms() {
   kcadm_login \
     || fail "kcadm.sh can't log in to Keycloak with the admin from its first start (password changed in the console?)"
-  local realm file created=()
+  local realm file created=() added
   while read -r realm file; do
     [ -n "${realm}" ] || continue
     if ! kcadm get "realms/${realm}" >/dev/null 2>&1; then
       ks exec -i deploy/keycloak -c keycloak -- /opt/keycloak/bin/kcadm.sh create realms -f - --config /tmp/kcadm.config \
         < "${file}" >/dev/null || fail "Keycloak did not take ${KEYCLOAK_IMPORT}/$(basename "${file}")"
       created+=("${realm}")
+    elif [ "${realm}" = "${ORGANISATION}" ]; then
+      added="$(keycloak_partial_import "${realm}" < "${file}")" \
+        || fail "Keycloak did not take ${KEYCLOAK_IMPORT}/$(basename "${file}") into realm ${realm}"
+      [ "${added}" = 0 ] || note "Realm ${realm}: added ${added} groups, clients or roles from ${KEYCLOAK_IMPORT}/$(basename "${file}")"
     fi
-    owner_set "keycloak.realm.${realm}" "${NAMESPACE}"
+    [ "${realm}" = "${ORGANISATION}" ] || owner_set "keycloak.realm.${realm}" "${NAMESPACE}"
   done <<<"${KEYCLOAK_REALMS}"
   if [ -n "${KEYCLOAK_REALM}" ]; then
     kcadm get "realms/${KEYCLOAK_REALM}" >/dev/null 2>&1 \
       || note "Realm ${KEYCLOAK_REALM} (keycloak.realm) doesn't exist yet: create it in the admin console, or add its export to ${KEYCLOAK_IMPORT}"
-    owner_set "keycloak.realm.${KEYCLOAK_REALM}" "${NAMESPACE}"
+    [ "${KEYCLOAK_REALM}" = "${ORGANISATION}" ] || owner_set "keycloak.realm.${KEYCLOAK_REALM}" "${NAMESPACE}"
   fi
   [ -n "${KEYCLOAK_REALMS}${KEYCLOAK_REALM}" ] || note "No realm files in ${KEYCLOAK_IMPORT} and no keycloak.realm: create the site's realm in the admin console"
   [ ${#created[@]} -eq 0 ] || note "Keycloak realms created: ${created[*]}"
+  local client group
+  while IFS=$'\t' read -r client group; do
+    [ -n "${client}" ] || continue
+    [ -n "${KEYCLOAK_REALM}" ] || fail "keycloak.access in ${SITE_FILE} needs keycloak.realm: the realm of its clients"
+    keycloak_access "${KEYCLOAK_REALM}" "${client}" "${group}"
+  done <<<"${KEYCLOAK_ACCESS}"
+}
+
+# keycloak_partial_import <realm> < realm export: adds the export's groups,
+# clients and roles that the realm lacks, changes nothing that is there.
+# Prints how many were added.
+keycloak_partial_import() {
+  # Keycloak needs each group's path for a partial import
+  jq 'def paths($p): map((.path = $p + "/" + .name) | .path as $q | .subGroups = ((.subGroups // []) | paths($q)));
+      {ifResourceExists: "SKIP"} + . | .groups = ((.groups // []) | paths(""))' \
+    | ks exec -i deploy/keycloak -c keycloak -- /opt/keycloak/bin/kcadm.sh create "realms/$1/partialImport" -f - -o \
+      --config /tmp/kcadm.config | jq -r '.added'
+}
+
+# keycloak_flow_step <realm> <flow> <requirement> execution <provider> | flow <alias>:
+# a step at the end of <flow>. Prints its id.
+keycloak_flow_step() {
+  local realm="$1" flow="$2" requirement="$3" kind="$4" name="$5" id
+  if [ "${kind}" = flow ]; then
+    kcadm create "authentication/flows/${flow}/executions/flow" -r "${realm}" \
+      -s alias="${name}" -s type=basic-flow -s provider=registration-page-form >/dev/null 2>&1
+    id="$(kcadm get "authentication/flows/${flow}/executions" -r "${realm}" 2>/dev/null | jq -r --arg a "${name}" '.[] | select(.displayName == $a) | .id')"
+  else
+    kcadm create "authentication/flows/${flow}/executions/execution" -r "${realm}" -s provider="${name}" >/dev/null 2>&1
+    id="$(kcadm get "authentication/flows/${flow}/executions" -r "${realm}" 2>/dev/null | jq -r --arg p "${name}" '[.[] | select(.providerId == $p and .level == 0)] | last | .id')"
+  fi
+  [ -n "${id}" ] || fail "can't add ${name} to Keycloak flow ${flow} in realm ${realm}"
+  kcadm update "authentication/flows/${flow}/executions" -r "${realm}" -n -s id="${id}" -s requirement="${requirement}" >/dev/null \
+    || fail "can't make ${name} ${requirement} in Keycloak flow ${flow} in realm ${realm}"
+  echo "${id}"
+}
+
+# keycloak_access <realm> <client id> <group>: only the group's members (and
+# its subgroups') log in to the client, also when they already have a session
+# from another client. The client gets a role "access" that the group has,
+# and its own browser flow ("access-<client uuid>"): the built-in browser
+# flow's steps, then "deny" for users without that role.
+keycloak_access() {
+  local realm="$1" client="$2" group="$3" cid gid flow id
+  cid="$(kcadm get clients -r "${realm}" -q clientId="${client}" --fields id,clientId 2>/dev/null \
+    | jq -r --arg c "${client}" '.[] | select(.clientId == $c) | .id')"
+  [ -n "${cid}" ] || fail "keycloak.access: realm ${realm} has no client ${client} (add it to a realm file in ${KEYCLOAK_IMPORT})"
+  kcadm get "clients/${cid}/roles/access" -r "${realm}" >/dev/null 2>&1 \
+    || kcadm create "clients/${cid}/roles" -r "${realm}" -s name=access \
+      -s "description=May log in: members of group ${group} (keycloak.access)" >/dev/null 2>&1 \
+    || fail "can't create role access of client ${client} in realm ${realm}"
+  gid="$(kcadm get "group-by-path/${group}" -r "${realm}" 2>/dev/null | jq -r '.id // empty')" || true
+  if [ -z "${gid}" ]; then
+    [[ "${group}" != */* ]] || fail "keycloak.access: realm ${realm} has no group ${group} (add it to a realm file in ${KEYCLOAK_IMPORT})"
+    kcadm create groups -r "${realm}" -s name="${group}" >/dev/null 2>&1 || fail "can't create group ${group} in realm ${realm}"
+    gid="$(kcadm get "group-by-path/${group}" -r "${realm}" 2>/dev/null | jq -r '.id')"
+    note "Created group ${group} in realm ${realm}: its members may log in to ${client}"
+  fi
+  kcadm add-roles -r "${realm}" --gid "${gid}" --cclientid "${client}" --rolename access >/dev/null \
+    || fail "can't give group ${group} the role access of client ${client}"
+  flow="access-${cid}"
+  # A flow left half-built (a deploy stopped while creating it) is built again
+  id="$(kcadm get authentication/flows -r "${realm}" 2>/dev/null | jq -r --arg f "${flow}" '.[] | select(.alias == $f) | .id')"
+  if [ -n "${id}" ] && ! kcadm get "authentication/flows/${flow}/executions" -r "${realm}" 2>/dev/null \
+      | jq -e 'any(.[]; .providerId == "deny-access-authenticator")' >/dev/null; then
+    kcadm update "clients/${cid}" -r "${realm}" --merge -s 'authenticationFlowBindingOverrides.browser=' >/dev/null
+    kcadm delete "authentication/flows/${id}" -r "${realm}" >/dev/null || fail "can't delete the incomplete Keycloak flow ${flow}"
+    id=""
+  fi
+  if [ -z "${id}" ]; then
+    kcadm create authentication/flows -r "${realm}" -s alias="${flow}" -s providerId=basic-flow -s topLevel=true \
+      -s builtIn=false -s "description=Login to ${client}: only group ${group} (keycloak.access)" >/dev/null 2>&1 \
+      || fail "can't create Keycloak flow ${flow} in realm ${realm}"
+    # as the built-in browser flow: a session, an identity provider, or the form (with OTP if the user has it)
+    keycloak_flow_step "${realm}" "${flow}" REQUIRED flow "${flow}-login" >/dev/null
+    keycloak_flow_step "${realm}" "${flow}-login" ALTERNATIVE execution auth-cookie >/dev/null
+    keycloak_flow_step "${realm}" "${flow}-login" ALTERNATIVE execution identity-provider-redirector >/dev/null
+    keycloak_flow_step "${realm}" "${flow}-login" ALTERNATIVE flow "${flow}-forms" >/dev/null
+    keycloak_flow_step "${realm}" "${flow}-forms" REQUIRED execution auth-username-password-form >/dev/null
+    keycloak_flow_step "${realm}" "${flow}-forms" CONDITIONAL flow "${flow}-otp" >/dev/null
+    keycloak_flow_step "${realm}" "${flow}-otp" REQUIRED execution conditional-user-configured >/dev/null
+    keycloak_flow_step "${realm}" "${flow}-otp" REQUIRED execution auth-otp-form >/dev/null
+    # then: without the client's role access, denied
+    keycloak_flow_step "${realm}" "${flow}" CONDITIONAL flow "${flow}-deny" >/dev/null
+    id="$(keycloak_flow_step "${realm}" "${flow}-deny" REQUIRED execution conditional-user-role)"
+    kcadm create "authentication/executions/${id}/config" -r "${realm}" -s alias="${flow}-role" \
+      -s "config.condUserRole=${client}.access" -s config.negate=true >/dev/null 2>&1 \
+      || fail "can't configure the role condition of Keycloak flow ${flow} in realm ${realm}"
+    keycloak_flow_step "${realm}" "${flow}-deny" REQUIRED execution deny-access-authenticator >/dev/null
+  fi
+  id="$(kcadm get authentication/flows -r "${realm}" 2>/dev/null | jq -r --arg f "${flow}" '.[] | select(.alias == $f) | .id')"
+  kcadm update "clients/${cid}" -r "${realm}" --merge -s "authenticationFlowBindingOverrides.browser=${id}" >/dev/null \
+    || fail "can't give client ${client} the flow ${flow}"
 }
 
 # services_forget <namespace>: delete what a removed site has in the shared

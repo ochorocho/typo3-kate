@@ -124,7 +124,8 @@ This applies to every `./kate` command that reads the site (`deploy`, `status`, 
 | `solr.config` | `.ddev/typo3-solr/config.yaml` | the cores file (format of ddev-typo3-solr), relative to the site. Core names are unique in the site's organisation |
 | `keycloak.enabled` | `false` | use the [shared Keycloak](../guide/services#keycloak) on `keycloak.domain` of `kate-global.yaml` |
 | `keycloak.import` | `.ddev/keycloak/import` | folder with realm exports (`*.json`), relative to the site. Each realm is created once; realm names are unique in the site's organisation |
-| `keycloak.realm` | none | the realm TYPO3 logs in with: sets `KEYCLOAK_REALM` and `KEYCLOAK_ISSUER` |
+| `keycloak.realm` | none | the realm TYPO3 logs in with: sets `KEYCLOAK_REALM` and `KEYCLOAK_ISSUER`. The realm named like the organisation is [shared by all its sites and apps](../guide/services#one-login-for-all-apps-the-organisation-s-realm) |
+| `keycloak.access` | none | `<client id>: <group>`: only the group's members (and its subgroups') log in to that client of `keycloak.realm`; the others are denied by Keycloak |
 | `garage.ui` | `false` | Garage's [web admin](../guide/typo3#garage-ui) and admin API (port 3903), opened with `./kate garage <site>`. With `false`, Garage doesn't listen on the admin port at all; switching restarts Garage |
 | `php` | `8.5` | PHP version: `8.5` or `8.4`, the versions with a prebuilt base image. The site's composer packages must allow it (TYPO3 v15 needs 8.5) |
 | `admin.username` | `admin` | backend user the first install creates (letters, digits, `. _ @ -`). Changing it later has no effect on an installed site |

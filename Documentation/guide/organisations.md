@@ -67,7 +67,7 @@ Without `--org` these commands use the only organisation there is, or ask which 
 
 Change `organisation:` and deploy. That only works while the site has no Solr cores and no Keycloak realms in its old organisation: they would stay behind. Switch both off for the site and remove it (`./kate remove`), or keep the organisation.
 
-Core and realm names are unique within an organisation, so `acme` and another organisation can both have a core `core_en`.
+Core and realm names are unique within an organisation, so `acme` and another organisation can both have a core `core_en`. One realm is shared instead: the one named like the organisation, through which all its sites and apps can log in with one account, see [One login for all apps](./services#one-login-for-all-apps-the-organisation-s-realm).
 
 ### What it costs
 
